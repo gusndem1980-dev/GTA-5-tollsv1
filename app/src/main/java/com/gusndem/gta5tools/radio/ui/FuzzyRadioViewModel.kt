@@ -437,6 +437,7 @@ class FuzzyRadioViewModel(application: Application) : AndroidViewModel(applicati
                         }
                     )
                 }
+                if (cancelBuildFlag) throw RadioPipeline.CancelledException()
                 var backupLocation: String? = null
                 var backupNotice: String? = null
                 if (state.autoBackup) {
@@ -450,14 +451,19 @@ class FuzzyRadioViewModel(application: Application) : AndroidViewModel(applicati
                         backupNotice = AppStrings.autoBackupFailed(e.message ?: "unknown")
                     }
                 }
+                if (cancelBuildFlag) throw RadioPipeline.CancelledException()
                 val size = outputRpfFile.length()
+                require(com.gusndem.gta5tools.SafeUriWriter.verifyRpf7FileHeader(outputRpfFile, size)) { "Invalid rebuilt RPF7" }
                 // Validate RPF7 magic/size BEFORE overwriting the original station file
                 var directOk = false
                 var directErr: String? = null
                 val targetUri = state.stationUri
-                if (targetUri != null && com.gusndem.gta5tools.SafeUriWriter.verifyRpf7FileHeader(outputRpfFile, size)) {
+                if (state.autoBackup && backupLocation == null) {
+                    directErr = "Automatic backup failed; original was not overwritten"
+                } else if (targetUri != null) {
                     try {
                         withContext(Dispatchers.IO) {
+                            if (cancelBuildFlag) throw RadioPipeline.CancelledException()
                             com.gusndem.gta5tools.SafeUriWriter.writeFileInPlaceVerified(
                                 resolver = ctx.contentResolver,
                                 targetUri = targetUri,
@@ -472,7 +478,9 @@ class FuzzyRadioViewModel(application: Application) : AndroidViewModel(applicati
                             }
                         }
                         directOk = true
-                    } catch (e: Throwable) {
+                    } catch (e: RadioPipeline.CancelledException) {
+                        throw e
+                    } catch (e: Exception) {
                         directErr = e.message ?: "write rejected"
                     }
                 } else if (targetUri == null) {
@@ -507,6 +515,7 @@ class FuzzyRadioViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 }
             } catch (_: RadioPipeline.CancelledException) {
+                outputRpfFile.delete()
                 _uiState.update {
                     it.copy(
                         isProcessing = false,
@@ -545,16 +554,19 @@ class FuzzyRadioViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun saveOutputRpf(destUri: Uri) {
+        val state = _uiState.value
+        if (state.isProcessing || !state.outputReady) return
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openOutputStream(destUri)?.use { out ->
-                        FileInputStream(outputRpfFile).use { input ->
-                            input.copyTo(out, bufferSize = 256 * 1024)
-                        }
-                        out.flush()
-                    } ?: throw Exception(AppStrings.errSaveFailed())
+                    require(com.gusndem.gta5tools.SafeUriWriter.verifyRpf7FileHeader(outputRpfFile, state.outputSize)) { "Invalid rebuilt RPF7" }
+                    com.gusndem.gta5tools.SafeUriWriter.writeFileInPlaceVerified(
+                        resolver = ctx.contentResolver,
+                        targetUri = destUri,
+                        sourceFile = outputRpfFile,
+                        expectedSize = state.outputSize
+                    )
                 }
                 _uiState.update {
                     it.copy(
