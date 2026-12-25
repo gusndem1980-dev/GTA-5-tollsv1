@@ -170,7 +170,10 @@ data class Rpf7Archive(
                   storedSize = resourceSize,
                   systemFlags = systemFlags,
                   graphicsFlags = graphicsFlags,
-                  encrypted = (systemFlags ushr 28) == 9L || (graphicsFlags ushr 28) == 9L,
+                  // RSC7 flag high nibbles also encode resource version.
+                  // A matching plaintext header must not be locked by version alone.
+                  encrypted = ((systemFlags ushr 28) == 9L || (graphicsFlags ushr 28) == 9L) &&
+                      !hasMatchingResourceHeader(pfd, offset, systemFlags, graphicsFlags),
                   nameOffset = nameOffset.toLong()
               )
                     }
@@ -218,6 +221,17 @@ data class Rpf7Archive(
                 previousEnd = offset + length
             }
             return Rpf7Archive(count, namesLength, encryption, result)
+        }
+
+        private fun hasMatchingResourceHeader(
+            pfd: ParcelFileDescriptor, offset: Long, systemFlags: Long, graphicsFlags: Long
+        ): Boolean {
+            val header = readAt(pfd, offset, 16).order(ByteOrder.LITTLE_ENDIAN)
+            if (u32(header) != 0x37435352L) return false
+            val version = u32(header)
+            val expectedVersion = ((systemFlags ushr 28) shl 4) or (graphicsFlags ushr 28)
+            return version == expectedVersion && u32(header) == systemFlags &&
+                u32(header) == graphicsFlags
         }
 
         fun extractBinary(
