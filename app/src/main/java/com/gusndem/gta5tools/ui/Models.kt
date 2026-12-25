@@ -235,5 +235,7 @@ internal data class ProgressState(
     val title: String,
     val detail: String = "",
     val current: Int = 0,
-    val total: Int = 0
+    val total: Int = 0,
+    val cancelLabel: String = "Cancel",
+    val onCancel: (() -> Unit)? = null
 )

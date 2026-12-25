@@ -967,12 +967,23 @@ internal class RpfEditorController(private val appContext: Context) {
     }
 
     fun proceedSingleReplace(file: File, entry: Rpf7Entry, convertYtd: Boolean = pcConvertEnabled) {
-        progress = ProgressState(tr(isEnglish, "Memproses file 1/1…", "Processing file 1/1…"), entry.name)
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val cancel: () -> Unit = {
+            cancelled.set(true)
+            progress = ProgressState(tr(isEnglish, "Menunggu proses aman berhenti…", "Waiting for safe stop…"), entry.name)
+        }
+        progress = ProgressState(tr(isEnglish, "Memproses file 1/1…", "Processing file 1/1…"), entry.name,
+            cancelLabel = tr(isEnglish, "Batal", "Cancel"), onCancel = cancel)
         worker.execute {
             try {
                 val outcome = convertIfNeeded(file, entry, convertYtd)
                 onUi {
                     progress = null
+                    if (cancelled.get()) {
+                        outcome.file.delete()
+                        toast("Replace dibatalkan.", "Replace cancelled.")
+                        return@onUi
+                    }
                     stagedDeletions.remove(entry.displayPath)
                     stagedReplacements[entry.displayPath]?.delete()
                     stagedReplacements[entry.displayPath] = outcome.file
@@ -1101,19 +1112,27 @@ internal class RpfEditorController(private val appContext: Context) {
 
     fun applyBatchPlan(items: List<BatchPlanItem>, initialSkipped: List<String>, convertYtd: Boolean = pcConvertEnabled) {
         val parsed = archive ?: return
-        progress = ProgressState(tr(isEnglish, "Menerapkan batch…", "Applying batch…"), "", 0, items.size)
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val cancel: () -> Unit = {
+            cancelled.set(true)
+            progress = ProgressState(tr(isEnglish, "Berhenti setelah file aktif…", "Stopping after current file…"))
+        }
+        progress = ProgressState(tr(isEnglish, "Menerapkan batch…", "Applying batch…"), "", 0, items.size,
+            tr(isEnglish, "Batal", "Cancel"), cancel)
         worker.execute {
             val converted = mutableListOf<String>()
             val fullPed = mutableListOf<String>()
             val nativeProp = mutableListOf<String>()
             val failed = mutableListOf<String>()
             val skipped = initialSkipped.toMutableList()
+            var processed = 0
             for ((idx, item) in items.withIndex()) {
+                if (cancelled.get()) { item.file.delete(); continue }
                 onUi {
                     val percent = (idx.toLong() * 100 / items.size).toInt()
-                    progress = ProgressState(
+                    if (!cancelled.get()) progress = ProgressState(
                         tr(isEnglish, "Memproses file ${idx + 1}/${items.size} • $percent%", "Processing file ${idx + 1}/${items.size} • $percent%"),
-                        item.originalName, idx, items.size
+                        item.originalName, idx, items.size, tr(isEnglish, "Batal", "Cancel"), cancel
                     )
                 }
                 try {
@@ -1150,10 +1169,15 @@ internal class RpfEditorController(private val appContext: Context) {
                     item.file.delete()
                     failed.add(AppHelpers.describeError(item.originalName, e))
                 }
+                processed++
             }
             onUi {
                 progress = null
                 versionTick++
+                if (cancelled.get()) {
+                    toast("Batch dihentikan: $processed/${items.size}. Hasil dipertahankan sebagai staged; simpan manual.", "Batch stopped: $processed/${items.size}. Results kept staged; save manually.")
+                    return@onUi
+                }
                 val res = ImportResult(converted, fullPed, nativeProp, skipped, failed)
                 if (converted.isNotEmpty() || fullPed.isNotEmpty() || nativeProp.isNotEmpty() || skipped.isNotEmpty() || failed.isNotEmpty()) {
                     activeDialog = AppDialog.ImportResultDialog(

@@ -635,6 +635,9 @@ internal fun ProgressOverlayDialog(state: ProgressState) {
                         }
                     }
                 }
+                state.onCancel?.let { cancel ->
+                    TextButton(onClick = cancel) { Text(state.cancelLabel) }
+                }
                 if (state.total > 0) {
                     LinearProgressIndicator(
                         progress = { (state.current.toFloat() / state.total.toFloat()).coerceIn(0f, 1f) },
