@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve useful release crash diagnostics.
+-keepattributes SourceFile,LineNumberTable
+# Preserve application classes and members during the first optimized release.
+# Library shrinking and resource shrinking remain enabled.
+-keep class com.gusndem.gta5tools.** { *; }

@@ -108,11 +108,15 @@ jobs:
           printf "%s" "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
           bash gradlew assembleRelease --stacktrace
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          mkdir -p release-output
+          cp app/build/outputs/apk/release/app-release.apk release-output/GTA5Tools-v1.0.0.apk
+          (cd release-output && sha256sum GTA5Tools-v1.0.0.apk > GTA5Tools-v1.0.0.apk.sha256)
+          ls -lh release-output/
 
       - name: Upload signed release APK
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: GTA5Tools-v1.0.0-release
-          path: app/build/outputs/apk/release/app-release.apk
+          path: release-output/*
           if-no-files-found: ignore
