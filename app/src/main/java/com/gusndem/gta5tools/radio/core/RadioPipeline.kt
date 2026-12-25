@@ -88,6 +88,24 @@ object RadioPipeline {
         return if (readTotal == actual) buf else buf.copyOf(readTotal)
     }
 
+    private fun checkedTocLength(count: Int, namesLen: Int, fileLength: Long): Int {
+        require(count in 1..500_000 && namesLen in 1..64 * 1024 * 1024) { "Invalid RPF TOC dimensions" }
+        val length = 16L + count * 16L + namesLen
+        require(length <= fileLength) { "Truncated RPF TOC" }
+        return length.toInt()
+    }
+
+    private fun validateBinaryRanges(entries: List<RpfEngine.RpfEntry>, tocLength: Int, fileLength: Long) {
+        for (entry in entries) {
+            if (entry.kind != RpfEngine.EntryKind.BIN) continue
+            val length = entry.storedLength
+            require(entry.offset <= fileLength && length <= fileLength - entry.offset &&
+                (length == 0L || entry.offset >= RpfEngine.align512(tocLength.toLong()))) {
+                "Invalid RPF payload range: ${entry.name}"
+            }
+        }
+    }
+
     private fun readIdentity(raf: RandomAccessFile, entry: RpfEngine.RpfEntry): AwcEngine.SlotIdentity? {
         return try {
             val aLen = entry.storedLength
@@ -127,9 +145,10 @@ object RadioPipeline {
             if (encField != RpfEngine.OPEN_MAGIC) {
                 throw StationRecognizer.encryptedError()
             }
-            val tocLen = 16 + count * 16 + namesLen
+            val tocLen = checkedTocLength(count, namesLen, raf.length())
             val tocBytes = readRange(raf, 0L, tocLen)
             val parsed = RpfEngine.parseRpf(tocBytes)
+            validateBinaryRanges(parsed.entries, tocBytes.size, raf.length())
             val items = parsed.entries
                 .filter { it.kind != RpfEngine.EntryKind.DIR }
                 .map { entry ->
@@ -212,7 +231,7 @@ object RadioPipeline {
             }
             val count = hv.getInt(4)
             val namesLen = hv.getInt(8)
-            val tocBytes = readRange(raf, 0L, 16 + count * 16 + namesLen)
+            val tocBytes = readRange(raf, 0L, checkedTocLength(count, namesLen, raf.length()))
             val parsed = try {
                 RpfEngine.parseRpf(tocBytes)
             } catch (_: Exception) {
@@ -302,7 +321,7 @@ object RadioPipeline {
         val count = hv.getInt(4)
         val namesLen = hv.getInt(8)
         if (count != jazz.parts.size + 1 || namesLen <= 0) throw StationRecognizer.unknownError()
-        val tocLen = 16 + count * 16 + namesLen
+        val tocLen = checkedTocLength(count, namesLen, raf.length())
         val raw = readRange(raf, 0L, tocLen)
         if (raw.size < tocLen) throw StationRecognizer.unknownError()
         val keyIdx = NgCipher.keyIndex(stationName, fileSize)
@@ -408,8 +427,9 @@ object RadioPipeline {
             }
             val count = hv.getInt(4)
             val namesLen = hv.getInt(8)
-            val tocBytes = readRange(raf, 0L, 16 + count * 16 + namesLen)
+            val tocBytes = readRange(raf, 0L, checkedTocLength(count, namesLen, raf.length()))
             val parsed = RpfEngine.parseRpf(tocBytes)
+            validateBinaryRanges(parsed.entries, tocBytes.size, raf.length())
             val entries = parsed.entries
             if (entries.any { it.kind == RpfEngine.EntryKind.RES }) {
                 throw Exception(AppStrings.errResourceEntries())
@@ -875,12 +895,14 @@ object RadioPipeline {
                 check()
                 val total = lens[e.index] ?: 0L
                 if (e.name in replaced) {
+                    require(tempFiles[e.name]!!.length() == total) { "Replacement length mismatch: ${e.name}" }
                     FileInputStream(tempFiles[e.name]!!).use { fis ->
                         val buf = ByteArray(CHUNK)
                         var copied = 0L
                         while (copied < total) {
-                            val r = fis.read(buf)
-                            if (r <= 0) break
+                            check()
+                            val r = fis.read(buf, 0, min(buf.size.toLong(), total - copied).toInt())
+                            if (r <= 0) throw java.io.EOFException("Truncated replacement: ${e.name}")
                             writeBytes(buf, r)
                             copied += r
                         }
@@ -895,6 +917,7 @@ object RadioPipeline {
                         done += chunk.size
                     }
                 }
+                require(written == target + total) { "RPF payload length mismatch: ${e.name}" }
                 val frac = if (plan.totalSize > 0L) written.toFloat() / plan.totalSize else 1f
                 onProgress(BuildProgress(0.92f + 0.08f * frac, AppStrings.progressAssembling()))
             }
@@ -902,7 +925,21 @@ object RadioPipeline {
                 val need = min(CHUNK.toLong(), plan.totalSize - written).toInt()
                 writeBytes(ZEROS, need)
             }
+            require(written == plan.totalSize) { "RPF output length mismatch" }
             out.flush()
+            out.fd.sync()
+        }
+        RandomAccessFile(outFile, "r").use { result ->
+            require(result.length() == plan.totalSize) { "RPF output truncated" }
+            val toc = readRange(result, 0L, plan.toc.size)
+            require(toc.contentEquals(plan.toc)) { "RPF TOC readback mismatch" }
+            val parsed = RpfEngine.parseRpf(toc)
+            validateBinaryRanges(parsed.entries, toc.size, result.length())
+            for (entry in parsed.entries) {
+                if (entry.name !in replaced || entry.kind != RpfEngine.EntryKind.BIN) continue
+                check()
+                require(readIdentity(result, entry) != null) { "Invalid rebuilt AWC: ${entry.name}" }
+            }
         }
     }
 
