@@ -967,7 +967,7 @@ internal class RpfEditorController(private val appContext: Context) {
     }
 
     fun proceedSingleReplace(file: File, entry: Rpf7Entry, convertYtd: Boolean = pcConvertEnabled) {
-        progress = ProgressState(tr(isEnglish, "Menyiapkan replace…", "Preparing replace…"), entry.name)
+        progress = ProgressState(tr(isEnglish, "Memproses file 1/1…", "Processing file 1/1…"), entry.name)
         worker.execute {
             try {
                 val outcome = convertIfNeeded(file, entry, convertYtd)
@@ -1109,7 +1109,13 @@ internal class RpfEditorController(private val appContext: Context) {
             val failed = mutableListOf<String>()
             val skipped = initialSkipped.toMutableList()
             for ((idx, item) in items.withIndex()) {
-                onUi { progress = ProgressState(tr(isEnglish, "Menerapkan batch…", "Applying batch…"), item.originalName, idx + 1, items.size) }
+                onUi {
+                    val percent = (idx.toLong() * 100 / items.size).toInt()
+                    progress = ProgressState(
+                        tr(isEnglish, "Memproses file ${idx + 1}/${items.size} • $percent%", "Processing file ${idx + 1}/${items.size} • $percent%"),
+                        item.originalName, idx, items.size
+                    )
+                }
                 try {
                     when (item.action) {
                         "REPLACE" -> {
