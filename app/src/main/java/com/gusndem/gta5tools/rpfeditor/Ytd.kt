@@ -2882,13 +2882,10 @@ internal object Astc {
         val mode: Int
     )
 
-    private val layoutCache = mutableMapOf<Triple<Int, Int, Int>, List<Layout>>()
+    private val layoutCache = java.util.concurrent.ConcurrentHashMap<Triple<Int, Int, Int>, List<Layout>>()
 
     private fun layouts(bw: Int, bh: Int, ncolour: Int): List<Layout> {
-        layoutCache[Triple(bw, bh, ncolour)]?.let { return it }
-        val result = computeLayouts(bw, bh, ncolour)
-        layoutCache[Triple(bw, bh, ncolour)] = result
-        return result
+        return layoutCache.computeIfAbsent(Triple(bw, bh, ncolour)) { computeLayouts(bw, bh, ncolour) }
     }
 
     private fun computeLayouts(bw: Int, bh: Int, ncolour: Int): List<Layout> {
@@ -2993,13 +2990,13 @@ internal object Astc {
         val error: Double
     )
 
-    private fun fitCandidate(
-        layout: Layout, bw: Int, bh: Int,
-        rgba: Array<DoubleArray>, valid: BooleanArray, cem: Int,
-        quick: Boolean = false
-    ): Candidate {
+    private class BlockFitSeed(
+        val mean: DoubleArray, val e0: DoubleArray,
+        val e1: DoubleArray, val ideal: DoubleArray
+    )
+
+    private fun prepareBlockFit(bw: Int, bh: Int, rgba: Array<DoubleArray>, valid: BooleanArray): BlockFitSeed {
         val n = bw * bh
-        val channels = if (cem == 8) 3 else 4
         // PCA 4 kanal atas texel valid.
         val mean = DoubleArray(4)
         var count = 0
@@ -3052,6 +3049,20 @@ internal object Astc {
         val ideal = DoubleArray(n) {
             ((proj[it] - tMin) / (tMax - tMin)).coerceIn(0.0, 1.0)
         }
+        return BlockFitSeed(mean, e0, e1, ideal)
+    }
+
+    private fun fitCandidate(
+        layout: Layout, bw: Int, bh: Int,
+        rgba: Array<DoubleArray>, valid: BooleanArray, cem: Int,
+        seed: BlockFitSeed, quick: Boolean = false
+    ): Candidate {
+        val n = bw * bh
+        val channels = if (cem == 8) 3 else 4
+        val mean = seed.mean
+        var e0 = seed.e0.copyOf()
+        var e1 = seed.e1.copyOf()
+        val ideal = seed.ideal
         // Inisialisasi grid dari sampling bilinear bobot ideal.
         val grid = IntArray(layout.gw * layout.gh)
         val wtable = weightTables[layout.wrange]
@@ -3220,14 +3231,15 @@ internal object Astc {
         val cem = if (opaque) 8 else 12
         val ncolour = if (cem == 8) 6 else 8
         // Fast two-stage ranking: quick PCA screen across layouts, then full fit on top 2
+        val seed = prepareBlockFit(bw, bh, rgba, valid)
         val layoutList = layouts(bw, bh, ncolour)
         val ranked = layoutList
-            .map { fitCandidate(it, bw, bh, rgba, valid, cem, quick = true) }
+            .map { fitCandidate(it, bw, bh, rgba, valid, cem, seed, quick = true) }
             .sortedBy { it.error }
             .take(2)
         var best: Candidate? = null
         for (quickCand in ranked) {
-            val cand = fitCandidate(quickCand.layout, bw, bh, rgba, valid, cem)
+            val cand = fitCandidate(quickCand.layout, bw, bh, rgba, valid, cem, seed)
             if (best == null || cand.error < best.error) best = cand
         }
         val cand = best!!
@@ -3502,8 +3514,8 @@ internal object YtdConvert {
      */
     fun convertIfNeeded(incomingBytes: ByteArray, originalBytes: ByteArray): Result? {
         val incoming = YtdFile.parse(incomingBytes)
+        if (!incoming.textures.any { needsConvertTexture(it) }) return null
         val original = YtdFile.parse(originalBytes)
-        if (!needsConversion(incoming, original)) return null
         val originalByName = original.textures.associateBy {
             it.name.lowercase(Locale.US)
         }
