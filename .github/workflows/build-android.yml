@@ -3,6 +3,7 @@ name: Build GTA 5 Tools APK
 on:
   push:
     branches: [ main, master, 'development/**' ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
 
@@ -99,6 +100,10 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::Release signing secrets are required for publication."
+              exit 1
+            fi
             echo "::notice::Release signing secrets are not configured; skipping release build."
             exit 0
           fi
@@ -120,3 +125,22 @@ jobs:
           name: GTA5Tools-v1.0.0-release
           path: release-output/*
           if-no-files-found: ignore
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: GTA5Tools-v1.0.0-release
+          path: release-output
+      - name: Verify checksum and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release-output
+          sha256sum -c GTA5Tools-v1.0.0.apk.sha256
+          gh release create "$GITHUB_REF_NAME" GTA5Tools-v1.0.0.apk GTA5Tools-v1.0.0.apk.sha256 --repo "$GITHUB_REPOSITORY" --verify-tag --title "GTA 5 Tools $GITHUB_REF_NAME" --notes "Initial stable release. RPF7 editor with nested archive support, YTD texture editor and PC-to-Android conversion, Radio Studio, backup and verified saving, bilingual UI, optimized signed APK. Back up game files before editing."
