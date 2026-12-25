@@ -97,10 +97,11 @@ object Rpf7Writer {
             require(newName.isNotBlank() && !newName.contains('/') && !newName.contains('\\') &&
                 newName != "." && newName != "..") { "Nama baru tidak valid: $newName" }
         }
+        val orderedRenames = renames.entries.sortedByDescending { it.key.length }
         fun effectivePath(path: String): String {
             var result = path
             // Terapkan rename dari yang terpanjang (paling dalam) dulu.
-            for ((oldPath, newName) in renames.entries.sortedByDescending { it.key.length }) {
+            for ((oldPath, newName) in orderedRenames) {
                 if (result == oldPath || result.startsWith("$oldPath/")) {
                     val parent = oldPath.substringBeforeLast('/', "")
                     val newPath = if (parent.isEmpty()) newName else "$parent/$newName"
@@ -343,6 +344,7 @@ object Rpf7Writer {
         val outFd = destination.fileDescriptor
         Os.ftruncate(outFd, dataStart)
 
+        val copyBuffer = ByteArray(1024 * 1024)
         var cursor = dataStart
         for (node in flat) {
             if (node.directory) continue
@@ -367,7 +369,7 @@ object Rpf7Writer {
           // ditulis ke header salinan di arsip (file staged tidak diubah).
           node.storedSize = replacement.length()
           node.rawSize = 0L
-          copyResourceAt(replacement, outFd, cursor)
+          copyResourceAt(replacement, outFd, cursor, copyBuffer)
       } else if (replacement.length() > MAX_U24 ||
           node.name.endsWith(".rpf", ignoreCase = true) ||
           (old != null && old.storedSize == 0L)) {
@@ -385,7 +387,7 @@ object Rpf7Writer {
           node.rawSize = replacement.length()
           require(node.rawSize <= MAX_U32) { "File terlalu besar untuk ukuran entry RPF7." }
           node.storedSize = 0
-          copyFileAt(replacement, outFd, cursor)
+          copyFileAt(replacement, outFd, cursor, copyBuffer)
       } else {
           node.rawSize = replacement.length()
           require(node.rawSize <= MAX_U32) { "File terlalu besar untuk ukuran entry RPF7." }
@@ -394,11 +396,11 @@ object Rpf7Writer {
               compressRaw(replacement, compressed)
               if (compressed.length() < replacement.length() && compressed.length() <= MAX_U24) {
                   node.storedSize = compressed.length()
-                  copyFileAt(compressed, outFd, cursor)
+                  copyFileAt(compressed, outFd, cursor, copyBuffer)
               } else {
                   node.storedSize = 0
                   node.rawSize = replacement.length()
-                  copyFileAt(replacement, outFd, cursor)
+                  copyFileAt(replacement, outFd, cursor, copyBuffer)
               }
           } finally { compressed.delete() }
       }
@@ -412,7 +414,7 @@ object Rpf7Writer {
       node.graphicsFlags = old.graphicsFlags
       node.resource = old.kind == RpfEntryKind.RESOURCE
       node.encryptionType = old.encryptionType
-      copyRangeAt(source, old.dataOffset, storedLength, outFd, cursor)
+      copyRangeAt(source, old.dataOffset, storedLength, outFd, cursor, copyBuffer)
   }
   val storedLength = if (node.resource || node.storedSize != 0L) node.storedSize else node.rawSize
             cursor = align512(cursor + storedLength)
@@ -570,6 +572,7 @@ object Rpf7Writer {
         val dataStart = align512(16L + tocBytes + nameBytes.size)
         val outFd = destination.fileDescriptor
         Os.ftruncate(outFd, dataStart)
+        val copyBuffer = ByteArray(1024 * 1024)
         var cursor = dataStart
         for (node in flat) {
             if (node.directory) continue
@@ -581,14 +584,14 @@ object Rpf7Writer {
             if (node.resource) {
                 node.storedSize = file.length()
                 node.rawSize = 0L
-                copyResourceAt(file, outFd, cursor)
+                copyResourceAt(file, outFd, cursor, copyBuffer)
             } else {
                 node.rawSize = file.length()
                 require(node.rawSize <= MAX_U32) {
                     "File terlalu besar untuk ukuran entry RPF7: ${node.path}"
                 }
                 node.storedSize = 0L
-                copyFileAt(file, outFd, cursor)
+                copyFileAt(file, outFd, cursor, copyBuffer)
             }
             val storedLength =
                 if (node.resource) node.storedSize else node.rawSize
@@ -677,8 +680,8 @@ object Rpf7Writer {
         return sysFlags to gfxFlags
     }
 
-    private fun copyResourceAt(file: File, fd: java.io.FileDescriptor, offset: Long) {
-        copyFileAt(file, fd, offset)
+    private fun copyResourceAt(file: File, fd: java.io.FileDescriptor, offset: Long, buffer: ByteArray) {
+        copyFileAt(file, fd, offset, buffer)
         val size = file.length()
         if (size >= MAX_U24) {
             // Ukuran asli tersamar: [7]=byte0, [14]=byte1, [5]=byte2, [2]=byte3.
@@ -701,9 +704,9 @@ object Rpf7Writer {
         }
     }
 
-    private fun copyFileAt(file: File, fd: java.io.FileDescriptor, offset: Long) {
+    private fun copyFileAt(file: File, fd: java.io.FileDescriptor, offset: Long, buffer: ByteArray) {
         FileInputStream(file).use { input ->
-            copyStreamAt(input, fd, offset, file.length())
+            copyStreamAt(input, fd, offset, file.length(), buffer)
         }
     }
 
@@ -712,9 +715,9 @@ object Rpf7Writer {
         sourceOffset: Long,
         length: Long,
         destination: java.io.FileDescriptor,
-        destinationOffset: Long
+        destinationOffset: Long,
+        buffer: ByteArray
     ) {
-        val buffer = ByteArray(1024 * 1024)
         var copied = 0L
         while (copied < length) {
             val amount = minOf(buffer.size.toLong(), length - copied).toInt()
@@ -726,8 +729,7 @@ object Rpf7Writer {
         }
     }
 
-    private fun copyStreamAt(input: FileInputStream, fd: java.io.FileDescriptor, offset: Long, length: Long) {
-        val buffer = ByteArray(1024 * 1024)
+    private fun copyStreamAt(input: FileInputStream, fd: java.io.FileDescriptor, offset: Long, length: Long, buffer: ByteArray) {
         var copied = 0L
         while (copied < length) {
             val n = input.read(buffer, 0, minOf(buffer.size.toLong(), length - copied).toInt())
