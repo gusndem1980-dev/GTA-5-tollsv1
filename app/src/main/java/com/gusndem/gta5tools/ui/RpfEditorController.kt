@@ -896,7 +896,7 @@ internal class RpfEditorController(private val appContext: Context) {
         return ReplacePreview("$originalName\n${AppHelpers.textureBrief(infos)} → $targetBrief", verdict)
     }
 
-    fun convertIfNeeded(file: File, entry: Rpf7Entry?): ConvertOutcome {
+    fun convertIfNeeded(file: File, entry: Rpf7Entry?, convertYtd: Boolean = pcConvertEnabled): ConvertOutcome {
         val isYddFile = file.name.endsWith(".ydd", true) || entry?.name?.endsWith(".ydd", true) == true
         if (isYddFile) {
             if (!yddConvertEnabled) return ConvertOutcome(file, false)
@@ -928,7 +928,7 @@ internal class RpfEditorController(private val appContext: Context) {
             file.delete()
             return ConvertOutcome(converted, true)
         }
-        if (!pcConvertEnabled) return ConvertOutcome(file, false)
+        if (!convertYtd) return ConvertOutcome(file, false)
         if (entry == null || entry.kind != RpfEntryKind.RESOURCE) return ConvertOutcome(file, false)
         if (!entry.name.endsWith(".ytd", true)) return ConvertOutcome(file, false)
         val cap = 256L * 1024 * 1024
@@ -966,11 +966,11 @@ internal class RpfEditorController(private val appContext: Context) {
         }
     }
 
-    fun proceedSingleReplace(file: File, entry: Rpf7Entry) {
+    fun proceedSingleReplace(file: File, entry: Rpf7Entry, convertYtd: Boolean = pcConvertEnabled) {
         progress = ProgressState(tr(isEnglish, "Menyiapkan replace…", "Preparing replace…"), entry.name)
         worker.execute {
             try {
-                val outcome = convertIfNeeded(file, entry)
+                val outcome = convertIfNeeded(file, entry, convertYtd)
                 onUi {
                     progress = null
                     stagedDeletions.remove(entry.displayPath)
