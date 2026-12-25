@@ -215,9 +215,7 @@ object AudioDecoder {
             }
 
             val outLen = ((totalFrames.toLong() * AwcEngine.RATE.toLong()) / sampleRate.toLong()).toInt()
-            val left = resampleChunksAndClear(leftChunks, totalFrames, outLen)
-            val right = resampleChunksAndClear(rightChunks, totalFrames, outLen)
-            return StereoPcm(left, right)
+            return resampleStereoAndClear(leftChunks, rightChunks, totalFrames, outLen, isCancelled)
         } finally {
             try {
                 codec?.stop()
@@ -252,52 +250,65 @@ object AudioDecoder {
      * Resamples directly from decoded chunk arrays into a single destination ShortArray
      * without allocating an intermediate full-length raw buffer, then frees the chunks.
      */
-    private fun resampleChunksAndClear(
-        chunks: MutableList<ShortArray>,
+    private fun resampleStereoAndClear(
+        leftChunks: MutableList<ShortArray>,
+        rightChunks: MutableList<ShortArray>,
         totalFrames: Int,
-        outLen: Int
-    ): ShortArray {
-        if (totalFrames <= 0 || outLen <= 0 || chunks.isEmpty()) {
-            chunks.clear()
-            return ShortArray(0)
+        outLen: Int,
+        isCancelled: () -> Boolean
+    ): StereoPcm {
+        if (totalFrames <= 0 || outLen <= 0 || leftChunks.isEmpty()) {
+            leftChunks.clear()
+            rightChunks.clear()
+            return StereoPcm(ShortArray(0), ShortArray(0))
         }
         if (totalFrames == outLen) {
-            return flattenAndClear(chunks, totalFrames)
+            return StereoPcm(flattenAndClear(leftChunks, totalFrames), flattenAndClear(rightChunks, totalFrames))
         }
-        val out = ShortArray(outLen)
+        val left = ShortArray(outLen)
+        val right = ShortArray(outLen)
         val lastIn = totalFrames - 1
         val ratio = totalFrames.toDouble() / outLen.toDouble()
-
         var ci = 0
         var cStart = 0
-        var cur = chunks[0]
-        var cEnd = cur.size
-
+        var l = leftChunks[0]
+        var r = rightChunks[0]
+        var cEnd = l.size
         for (i in 0 until outLen) {
+            if ((i and 0x3FFF) == 0 && isCancelled()) throw InterruptedException("Cancelled")
             val srcPos = i * ratio
             val idx = floor(srcPos).toInt().coerceIn(0, lastIn)
-            while (idx >= cEnd && ci < chunks.lastIndex) {
+            while (idx >= cEnd && ci < leftChunks.lastIndex) {
                 cStart = cEnd
                 ci++
-                cur = chunks[ci]
-                cEnd += cur.size
+                l = leftChunks[ci]
+                r = rightChunks[ci]
+                cEnd += l.size
             }
             val local = idx - cStart
-            val s0 = cur[local].toInt()
-            val s1 = if (idx >= lastIn) {
-                s0
-            } else if (local + 1 < cur.size) {
-                cur[local + 1].toInt()
-            } else if (ci + 1 < chunks.size) {
-                chunks[ci + 1][0].toInt()
+            val l0 = l[local].toInt()
+            val r0 = r[local].toInt()
+            val l1: Int
+            val r1: Int
+            if (idx >= lastIn) {
+                l1 = l0
+                r1 = r0
+            } else if (local + 1 < l.size) {
+                l1 = l[local + 1].toInt()
+                r1 = r[local + 1].toInt()
+            } else if (ci + 1 < leftChunks.size) {
+                l1 = leftChunks[ci + 1][0].toInt()
+                r1 = rightChunks[ci + 1][0].toInt()
             } else {
-                s0
+                l1 = l0
+                r1 = r0
             }
             val frac = srcPos - idx
-            val v = s0 + (s1 - s0) * frac
-            out[i] = v.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            left[i] = (l0 + (l1 - l0) * frac).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            right[i] = (r0 + (r1 - r0) * frac).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
-        chunks.clear()
-        return out
+        leftChunks.clear()
+        rightChunks.clear()
+        return StereoPcm(left, right)
     }
 }
