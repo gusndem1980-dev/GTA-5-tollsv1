@@ -386,7 +386,7 @@ internal fun AppDialogsHost(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (kind == PreviewKind.YTD) {
+                        if (kind == PreviewKind.YTD || dialog.entry.name.endsWith(".ytd", true)) {
                             SwitchSettingRow(
                                 title = tr(en, "Konversi .ytd PC → Android", "Convert .ytd PC → Android"),
                                 subtitle = null,
@@ -446,6 +446,7 @@ internal fun AppDialogsHost(
         }
 
         is AppDialog.BatchConfirm -> {
+            var convertYtd by remember(dialog) { mutableStateOf(controller.pcConvertEnabled) }
             AlertDialog(
                 onDismissRequest = { dialog.items.forEach { it.file.delete() }; dismiss() },
                 title = { Text(tr(en, "Konfirmasi Batch (${dialog.items.size})", "Confirm Batch (${dialog.items.size})")) },
@@ -454,6 +455,14 @@ internal fun AppDialogsHost(
                         modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (dialog.items.any { it.originalName.endsWith(".ytd", true) }) {
+                            SwitchSettingRow(
+                                title = tr(en, "Konversi YTD PC → Android", "Convert YTD PC → Android"),
+                                subtitle = tr(en, "Berlaku untuk replace YTD dalam batch ini", "Applies to YTD replacements in this batch"),
+                                checked = convertYtd,
+                                onCheckedChange = { convertYtd = it }
+                            )
+                        }
                         dialog.items.take(40).forEach {
                             Text("• ${it.action}: ${it.targetPath}", style = MaterialTheme.typography.bodySmall)
                         }
@@ -471,7 +480,7 @@ internal fun AppDialogsHost(
                     TextButton(onClick = { dialog.items.forEach { it.file.delete() }; dismiss() }) { Text(tr(en, "Batal", "Cancel")) }
                 },
                 confirmButton = {
-                    TextButton(onClick = { dismiss(); controller.applyBatchPlan(dialog.items, dialog.skipped) }) {
+                    TextButton(onClick = { dismiss(); controller.applyBatchPlan(dialog.items, dialog.skipped, convertYtd) }) {
                         Text(tr(en, "Terapkan", "Apply"))
                     }
                 }
