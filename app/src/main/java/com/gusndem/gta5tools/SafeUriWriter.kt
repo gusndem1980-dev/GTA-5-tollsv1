@@ -6,173 +6,113 @@ import android.system.Os
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 
-/**
- * Safe SAF in-place writer that prevents trailing bytes, file corruption,
- * and 2x file size bloating across Android document providers that ignore
- * OutputStream "wt" truncation.
- */
+/** Strict, bounded-memory SAF writer. Never falls back to an append stream. */
 object SafeUriWriter {
-
     data class WriteResult(val bytesWritten: Long, val finalSize: Long)
 
-    /**
-     * Writes [sourceFile] directly into [targetUri], explicitly truncating to 0
-     * before writing, using position-based pwrite or stream flush, truncating to
-     * exact [expectedSize], calling fsync, and verifying final size.
-     */
+    private fun digest(input: InputStream): Pair<Long, ByteArray> {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(512 * 1024)
+        var total = 0L
+        input.use {
+            while (true) {
+                val n = it.read(buf)
+                if (n < 0) break
+                if (n == 0) continue
+                md.update(buf, 0, n)
+                total += n
+            }
+        }
+        return total to md.digest()
+    }
+
+    private fun verify(resolver: ContentResolver, uri: Uri, expected: Pair<Long, ByteArray>) {
+        val actual = digest(resolver.openInputStream(uri) ?: error("Cannot read target"))
+        check(actual.first == expected.first && actual.second.contentEquals(expected.second)) {
+            "Target size or SHA-256 mismatch"
+        }
+    }
+
+    private fun writeStrict(resolver: ContentResolver, uri: Uri, source: File) {
+        val pfd = resolver.openFileDescriptor(uri, "rw") ?: error("Target is not writable")
+        pfd.use {
+            val fd = it.fileDescriptor
+            // Reject providers without seek/truncate support before changing length.
+            val originalSize = Os.fstat(fd).st_size
+            Os.lseek(fd, 0L, android.system.OsConstants.SEEK_SET)
+            Os.ftruncate(fd, originalSize)
+            FileInputStream(source).use { input ->
+                val buf = ByteArray(512 * 1024)
+                var offset = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    var pos = 0
+                    while (pos < n) {
+                        val wrote = Os.pwrite(fd, ByteBuffer.wrap(buf, pos, n - pos), offset)
+                        check(wrote > 0) { "Incomplete write" }
+                        pos += wrote
+                        offset += wrote.toLong()
+                    }
+                }
+                check(offset == source.length()) { "Source changed during write" }
+                Os.ftruncate(fd, offset)
+                Os.fsync(fd)
+                check(Os.fstat(fd).st_size == offset) { "Target length mismatch" }
+            }
+        }
+    }
+
+    @Synchronized
     fun writeFileInPlaceVerified(
         resolver: ContentResolver,
         targetUri: Uri,
         sourceFile: File,
         expectedSize: Long = sourceFile.length()
     ): WriteResult {
-        require(sourceFile.isFile && sourceFile.length() == expectedSize && expectedSize > 0L) {
-            "File hasil tidak valid atau terpotong (${sourceFile.length()} / $expectedSize byte)."
-        }
-
-        // Strategy 1: openFileDescriptor("rwt") or ("rw") with explicit Os.ftruncate + Os.pwrite + Os.fsync
-        var writtenBytes = -1L
-        val fdModes = listOf("rwt", "rw")
-        var fdError: Throwable? = null
-
-        for (mode in fdModes) {
+        require(sourceFile.isFile && sourceFile.length() == expectedSize && expectedSize > 0L)
+        val expected = digest(FileInputStream(sourceFile))
+        check(expected.first == expectedSize)
+        val backup = File.createTempFile("rpf-recovery-", ".bak", sourceFile.absoluteFile.parentFile)
+        var preserveBackup = false
+        try {
+            val input = resolver.openInputStream(targetUri) ?: error("Cannot back up original")
+            input.use { src ->
+                FileOutputStream(backup).use { out ->
+                    src.copyTo(out, 512 * 1024)
+                    out.fd.sync()
+                }
+            }
+            val original = digest(FileInputStream(backup))
+            verify(resolver, targetUri, original)
+            preserveBackup = true
             try {
-                val pfd = resolver.openFileDescriptor(targetUri, mode) ?: continue
-                pfd.use { descriptor ->
-                    val fd = descriptor.fileDescriptor
-                    try {
-                        Os.ftruncate(fd, 0L)
-                    } catch (_: Throwable) {
-                        // Some virtual providers reject ftruncate(0); fall through to overwrite + final truncate
+                writeStrict(resolver, targetUri, sourceFile)
+                verify(resolver, targetUri, expected)
+                preserveBackup = false
+                return WriteResult(expectedSize, expectedSize)
+            } catch (failure: Exception) {
+                try {
+                    // Avoid touching an unchanged target if preflight failed.
+                    val unchanged = runCatching { verify(resolver, targetUri, original) }.isSuccess
+                    if (!unchanged) {
+                        writeStrict(resolver, targetUri, backup)
+                        verify(resolver, targetUri, original)
                     }
-
-                    FileInputStream(sourceFile).use { input ->
-                        val buf = ByteArray(512 * 1024)
-                        var offset = 0L
-                        var usedStreamFallback = false
-
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (n == 0) continue
-
-                            if (!usedStreamFallback) {
-                                try {
-                                    var remaining = n
-                                    var bufOff = 0
-                                    while (remaining > 0) {
-                                        val bb = ByteBuffer.wrap(buf, bufOff, remaining)
-                                        val wrote = Os.pwrite(fd, bb, offset)
-                                        if (wrote <= 0) {
-                                            throw IllegalStateException("pwrite mengembalikan $wrote byte")
-                                        }
-                                        bufOff += wrote
-                                        remaining -= wrote
-                                        offset += wrote.toLong()
-                                    }
-                                } catch (_: Throwable) {
-                                    // Provider descriptor might not support pwrite (pipe/non-seekable); fallback cleanly
-                                    if (offset > 0L) {
-                                        throw IllegalStateException(
-                                            "Penulisan langsung terputus pada $offset / $expectedSize byte. File cadangan tetap aman di cache: ${sourceFile.name}"
-                                        )
-                                    }
-                                    usedStreamFallback = true
-                                }
-                            }
-                            if (usedStreamFallback) {
-                                break
-                            }
-                        }
-
-                        if (!usedStreamFallback) {
-                            try {
-                                Os.ftruncate(fd, offset)
-                            } catch (_: Throwable) {
-                                // Ignore if provider rejects trailing ftruncate
-                            }
-                            try {
-                                Os.fsync(fd)
-                            } catch (_: Throwable) {
-                                // Ignore if provider does not support fsync
-                            }
-                            writtenBytes = offset
-                        }
-                    }
+                    preserveBackup = false
+                } catch (recovery: Exception) {
+                    failure.addSuppressed(recovery)
+                    throw IllegalStateException("Write and recovery failed. Original backup: ${backup.absolutePath}", failure)
                 }
-                if (writtenBytes >= 0L) break
-            } catch (e: Throwable) {
-                fdError = e
-                // If partial write started inside pwrite loop, abort immediately to avoid double-writing
-                if (e.message?.contains("terputus") == true) throw e
+                throw IllegalStateException("Write failed; original verified intact. Use Save As.", failure)
             }
+        } finally {
+            if (!preserveBackup) backup.delete()
         }
-
-        // Strategy 2: fallback to ContentResolver openOutputStream("wt") if ParcelFileDescriptor was unsupported
-        if (writtenBytes < 0L) {
-            val outStream = resolver.openOutputStream(targetUri, "wt")
-                ?: resolver.openOutputStream(targetUri, "w")
-                ?: throw IllegalStateException(
-                    "File asli tidak dapat ditulis (read-only atau akses ditolak). ${fdError?.message.orEmpty()}"
-                )
-            var total = 0L
-            outStream.use { dst ->
-                FileInputStream(sourceFile).use { src ->
-                    val buf = ByteArray(512 * 1024)
-                    while (true) {
-                        val n = src.read(buf)
-                        if (n < 0) break
-                        dst.write(buf, 0, n)
-                        total += n
-                    }
-                }
-                dst.flush()
-                if (dst is FileOutputStream) {
-                    try {
-                        dst.channel.truncate(total)
-                    } catch (_: Throwable) {
-                    }
-                    try {
-                        dst.fd.sync()
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-            writtenBytes = total
-        }
-
-        if (writtenBytes != expectedSize) {
-            throw IllegalStateException(
-                "Penulisan tidak lengkap ($writtenBytes / $expectedSize byte). Hasil utuh tersimpan sementara: ${sourceFile.name}"
-            )
-        }
-
-        // Verify actual reported file size matches expectedSize (detects non-truncating providers / 2x size bug!)
-        var finalSize = -1L
-        repeat(4) { attempt ->
-            try {
-                resolver.openFileDescriptor(targetUri, "r")?.use { pfd ->
-                    finalSize = try {
-                        Os.fstat(pfd.fileDescriptor).st_size
-                    } catch (_: Throwable) {
-                        pfd.statSize
-                    }
-                }
-                if (finalSize == expectedSize) return WriteResult(writtenBytes, finalSize)
-            } catch (_: Throwable) {
-            }
-            if (attempt < 3) Thread.sleep(150)
-        }
-
-        if (finalSize > 0L && finalSize != expectedSize) {
-            throw IllegalStateException(
-                "Ukuran file asli tidak sesuai setelah disimpan ($finalSize vs $expectedSize byte) — penyedia penyimpanan mungkin tidak mendukung truncate. Gunakan 'Simpan Sebagai' atau lokasi penyimpanan internal."
-            )
-        }
-
-        return WriteResult(writtenBytes, if (finalSize > 0L) finalSize else writtenBytes)
     }
 
     /**
