@@ -880,6 +880,7 @@ object RadioPipeline {
         val plan = RpfEngine.planRebuild(entries, lens, replaced)
         FileOutputStream(outFile).use { out ->
             var written = 0L
+            val copyBuffer = ByteArray(CHUNK)
             fun writeBytes(bytes: ByteArray, len: Int = bytes.size) {
                 out.write(bytes, 0, len)
                 written += len
@@ -897,7 +898,7 @@ object RadioPipeline {
                 if (e.name in replaced) {
                     require(tempFiles[e.name]!!.length() == total) { "Replacement length mismatch: ${e.name}" }
                     FileInputStream(tempFiles[e.name]!!).use { fis ->
-                        val buf = ByteArray(CHUNK)
+                        val buf = copyBuffer
                         var copied = 0L
                         while (copied < total) {
                             check()
@@ -911,10 +912,11 @@ object RadioPipeline {
                     var done = 0L
                     while (done < total) {
                         val n = min(CHUNK.toLong(), total - done).toInt()
-                        val chunk = readRange(raf, e.offset + done, n)
-                        if (chunk.isEmpty()) throw Exception(AppStrings.errStationUnreadable())
-                        writeBytes(chunk)
-                        done += chunk.size
+                        check()
+                        raf.seek(e.offset + done)
+                        raf.readFully(copyBuffer, 0, n)
+                        writeBytes(copyBuffer, n)
+                        done += n
                     }
                 }
                 require(written == target + total) { "RPF payload length mismatch: ${e.name}" }
@@ -985,6 +987,7 @@ object RadioPipeline {
 
         FileOutputStream(outFile).use { out ->
             var written = 0L
+            val copyBuffer = ByteArray(CHUNK)
             fun writeBytes(bytes: ByteArray, len: Int = bytes.size) {
                 out.write(bytes, 0, len)
                 written += len
@@ -1002,7 +1005,7 @@ object RadioPipeline {
                 val total = lens[e.index] ?: 0L
                 if (e.name in replaced) {
                     FileInputStream(tempFiles[e.name]!!).use { fis ->
-                        val buf = ByteArray(CHUNK)
+                        val buf = copyBuffer
                         var copied = 0L
                         while (copied < total) {
                             val r = fis.read(buf)
@@ -1015,10 +1018,11 @@ object RadioPipeline {
                     var done = 0L
                     while (done < total) {
                         val n = min(CHUNK.toLong(), total - done).toInt()
-                        val chunk = readRange(raf, e.offset + done, n)
-                        if (chunk.isEmpty()) throw Exception(AppStrings.errStationUnreadable())
-                        writeBytes(chunk)
-                        done += chunk.size
+                        check()
+                        raf.seek(e.offset + done)
+                        raf.readFully(copyBuffer, 0, n)
+                        writeBytes(copyBuffer, n)
+                        done += n
                     }
                 }
                 val frac = if (totalSize > 0L) written.toFloat() / totalSize else 1f
