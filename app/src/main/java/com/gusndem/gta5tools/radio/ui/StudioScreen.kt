@@ -762,7 +762,8 @@ fun StudioScreen(
                         Text(
                             text = AppStrings.howtoBody(
                                 fileName = state.stationName ?: "RADIO_02_POP.rpf",
-                                friendly = state.validatedStation?.friendly ?: "Non-Stop-Pop FM"
+                                friendly = state.validatedStation?.friendly ?: "Non-Stop-Pop FM",
+                                directSaved = state.directSaveSucceeded
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = MonoFontFamily,
@@ -837,7 +838,7 @@ private fun StudioHeroBanner(
                 }
                 Column {
                     Text(
-                        text = "Audio Converter",
+                        text = "Radio Studio",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFEFF3F8)

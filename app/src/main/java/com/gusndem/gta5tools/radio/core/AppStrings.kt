@@ -62,12 +62,12 @@ object AppStrings {
         "1 channel per edit, enabling auto-backup is recommended"
     )
     fun btnEnableBackup(): String = s("Aktifkan", "Enable")
-    fun step3Title(): String = s("Proses & Simpan Langsung", "Process & Save Directly")
+    fun step3Title(): String = s("Konversi & Simpan", "Convert & Save")
     fun step3Desc(): String = s(
         "Konversi MP3 ke AWC Opus 48 kHz terenkripsi RSXXTEA, susun ulang arsip RPF7, dan langsung timpa file asli (backup otomatis dibuat lebih dulu jika aktif).",
         "Converts MP3 to RSXXTEA-encrypted 48 kHz Opus AWC, rebuilds RPF7, and writes directly to the original file (auto-backup runs first when enabled)."
     )
-    fun btnProcess(): String = s("Proses & Simpan Langsung", "Process & Save Directly")
+    fun btnProcess(): String = s("Konversi & Simpan", "Convert & Save")
     fun btnCancel(): String = s("Batalkan", "Cancel")
     fun autoBackupTitle(): String = s("Backup Otomatis", "Auto Backup")
     fun autoBackupDesc(): String = s(
@@ -87,37 +87,35 @@ object AppStrings {
         "Not enough memory on this device. Try fewer songs or close other apps."
     )
 
-    fun step4Title(): String = s("Perubahan Tersimpan Langsung", "Saved Directly to Original")
+    fun step4Title(): String = s("Berhasil Disimpan", "Saved Successfully")
     fun step4Desc(): String = s(
-        "Arsip stasiun asli sudah diperbarui dan diverifikasi. Kamu bisa langsung memasang/menjalankan game.",
-        "The original station archive has been updated and verified. Ready to launch the game."
+        "File RPF asli berhasil diperbarui dan diverifikasi.",
+        "The original RPF file has been updated and verified."
     )
     fun step4FallbackTitle(): String = s("Simpan Salinan Hasil", "Save Output Copy")
     fun step4FallbackDesc(): String = s(
-        "Penyimpanan sumber menolak tulis langsung. Simpan salinan arsip hasil secara manual.",
-        "Source storage rejected direct writing. Save a copy of the rebuilt archive manually."
+        "Hasil siap disimpan sebagai file RPF baru.",
+        "The result is ready to save as a new RPF file."
     )
-    fun btnSave(): String = s("Simpan Salinan .RPF", "Save Copy .RPF")
+    fun btnSave(): String = s("Simpan Salinan RPF", "Save RPF Copy")
     fun directSavedOk(name: String): String = s(
         "File asli $name berhasil diperbarui langsung!",
         "Original file $name updated directly!"
     )
     fun directSaveFallbackNotice(reason: String): String = s(
-        "Tulis langsung gagal ($reason). Gunakan tombol 'Simpan Salinan .RPF' di bawah.",
-        "Direct write failed ($reason). Use the 'Save Copy .RPF' button below."
+        "Tulis langsung gagal ($reason). Gunakan tombol 'Simpan Salinan RPF' di bawah.",
+        "Direct write failed ($reason). Use the 'Save RPF Copy' button below."
     )
     fun savedOk(): String = s("Berhasil disimpan!", "Saved successfully!")
     fun howtoTitle(): String = s("Cara Memasang ke Game", "How to Install into Game")
-    fun howtoBody(fileName: String, friendly: String): String = s(
-        "1. Buka Android/data/com.thegwchr.fuzzy/files/game/android/audio/sfx/\n" +
-            "2. Ubah nama $fileName lama menjadi $fileName.bak (cadangan).\n" +
-            "3. Salin file $fileName hasil tadi ke folder sfx tersebut.\n" +
-            "4. Jalankan game dan dengarkan $friendly. Judul lagu di layar tetap nama asli (normal).",
-        "1. Open Android/data/com.thegwchr.fuzzy/files/game/android/audio/sfx/\n" +
-            "2. Rename the original $fileName to $fileName.bak (backup).\n" +
-            "3. Copy your newly saved $fileName into that sfx folder.\n" +
-            "4. Launch the game and tune to $friendly. On-screen track titles stay original (normal)."
-    )
+    fun howtoBody(fileName: String, friendly: String, directSaved: Boolean = false): String =
+        if (directSaved) s(
+            "File asli sudah diperbarui. Jika file berada di folder game, langsung jalankan GTA V dan pilih $friendly. Jika tidak, salin file ke folder audio/sfx game. Judul lagu tetap seperti aslinya.",
+            "The original file is updated. If it is in the game folder, launch GTA V and tune to $friendly. Otherwise, copy it to the game's audio/sfx folder. Track titles remain unchanged."
+        ) else s(
+            "Simpan hasil sebagai $fileName. Cadangkan file lama, lalu salin hasil ke folder audio/sfx GTA V. Jalankan game dan pilih $friendly.",
+            "Save the output as $fileName. Back up the old file, then copy the output into GTA V's audio/sfx folder. Launch the game and tune to $friendly."
+        )
 
     // Validation & status
     fun checkingFile(): String = s("Memeriksa file stasiun…", "Checking station file…")
@@ -134,7 +132,7 @@ object AppStrings {
     fun progressPreparing(a: Int, b: Int): String = s("Menyiapkan lagu $a dari $b…", "Preparing song $a of $b…")
     fun progressProcessing(a: Int, b: Int): String = s("Mengenkode lagu $a dari $b…", "Encoding song $a of $b…")
     fun progressAssembling(): String = s("Menyusun arsip RPF hasil…", "Assembling output RPF…")
-    fun progressDone(): String = s("Selesai! Lanjut simpan hasil.", "Done! Proceed to save output.")
+    fun progressDone(): String = s("Konversi selesai.", "Conversion complete.")
     fun processCancelled(): String = s("Proses dibatalkan.", "Process cancelled.")
 
     // Refusals & errors
@@ -250,9 +248,9 @@ object AppStrings {
     fun back(): String = s("Kembali", "Back")
 
     // Settings tab
-    fun settingsTitle(): String = s("Pengaturan & Mesin", "Settings & Engine")
+    fun settingsTitle(): String = s("Pengaturan", "Settings")
     fun langTitle(): String = s("Bahasa Tampilan", "Display Language")
-    fun themeTitle(): String = s("Tema Konsol", "Console Theme")
+    fun themeTitle(): String = s("Tema", "Theme")
     fun themeDark(): String = s("Gelap (Studio)", "Dark (Studio)")
     fun themeLight(): String = s("Terang", "Light")
     fun bitrateTitle(): String = s("Bitrate Opus (per kanal)", "Opus Bitrate (per channel)")
@@ -260,7 +258,7 @@ object AppStrings {
         "64 kbps direkomendasikan (seimbang kualitas & ukuran untuk GTA V).",
         "64 kbps recommended (matches proven GTA V build balance)."
     )
-    fun engineTitle(): String = s("Status Mesin Audio", "Audio Engine Status")
+    fun engineTitle(): String = s("Informasi Aplikasi", "App Information")
     fun ngTitle(): String = s("Kunci NG (WorldWide FM)", "NG Key Assets (WorldWide FM)")
     fun ngDesc(): String = s(
         "Opsional: impor 4 file biner NG untuk membuka RADIO_13_JAZZ.rpf.",
@@ -270,7 +268,7 @@ object AppStrings {
     fun btnClearNg(): String = s("Hapus Semua Kunci NG", "Clear NG Keys")
     fun loaded(): String = s("Siap", "Loaded")
     fun missing(): String = s("Belum ada", "Missing")
-    fun aboutTitle(): String = s("Tentang Audio Converter", "About Audio Converter")
+    fun aboutTitle(): String = s("Tentang Radio Studio", "About Radio Studio")
     fun aboutBody(): String = s(
         "Alat native Android untuk mengganti audio/radio GTA V dari MP3 menjadi .awc di dalam arsip .rpf, lengkap dengan backup otomatis ke folder \"audio converter backup\".",
         "Native Android tool for replacing GTA V radio/audio from MP3 into .awc inside .rpf archives, with automatic backup to the \"audio converter backup\" folder."

@@ -215,19 +215,6 @@ private fun DashboardScreen(
                     )
                 }
 
-                // Offline badge + safety reminder card
-                item {
-                    AnimatedVisibility(
-                        visible = revealed,
-                        enter = fadeIn() + slideInVertically(
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            initialOffsetY = { it / 5 }
-                        )
-                    ) {
-                        OfflineStatusCard(isEnglish = isEnglish)
-                    }
-                }
-
                 // Section label
                 item {
                     Text(
@@ -279,12 +266,12 @@ private fun DashboardScreen(
                         ToolLaunchCard(
                             icon = Icons.Outlined.Image,
                             accentColor = Color(0xFF0EA5E9),
-                            title = if (isEnglish) "Standalone YTD Editor" else "Editor YTD Mandiri",
-                            subtitle = if (isEnglish) "Edit .ytd outside .rpf" else "Edit .ytd di luar file .rpf",
+                            title = "YTD Editor",
+                            subtitle = if (isEnglish) "Texture Dictionary Editor" else "Editor Tekstur",
                             description = if (isEnglish) {
-                                "Open, inspect, replace, and save standalone .ytd texture dictionaries directly without unpacking an .rpf."
+                                "Open, preview, replace, convert and save YTD textures without opening an RPF archive."
                             } else {
-                                "Buka, lihat, ganti, dan simpan langsung file tekstur .ytd di luar arsip .rpf tanpa perlu ekstrak manual."
+                                "Buka, lihat, ganti, konversi, dan simpan tekstur YTD tanpa membuka arsip RPF."
                             },
                             badges = if (isEnglish) listOf("YTD", "DIRECT SAVE") else listOf("YTD", "SIMPAN LANGSUNG"),
                             testTag = "open_standalone_ytd_card",
@@ -371,7 +358,7 @@ private fun DashboardHeader(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = if (isEnglish) "Offline Suite • v1.0.0" else "Paket Offline • v1.0.0",
+                text = "v${appVersionName(LocalContext.current)} • Gusndem",
                 fontFamily = MonoFont,
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -624,9 +611,9 @@ private fun DashboardFooterNote(isEnglish: Boolean) {
         )
         Text(
             text = if (isEnglish) {
-                "Safe in-place SAF writes with strict size verification & automatic header checks."
+                "Keep a backup of your original game files before editing."
             } else {
-                "Penulisan langsung SAF aman dengan verifikasi ukuran ketat & cek header otomatis."
+                "Simpan cadangan file game asli sebelum mengedit."
             },
             fontFamily = BodyFont,
             fontSize = 11.5.sp,
@@ -635,3 +622,6 @@ private fun DashboardFooterNote(isEnglish: Boolean) {
         )
     }
 }
+
+internal fun appVersionName(context: android.content.Context): String =
+    context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "Unknown"

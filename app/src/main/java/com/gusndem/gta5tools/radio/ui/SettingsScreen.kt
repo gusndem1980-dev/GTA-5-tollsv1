@@ -1,6 +1,8 @@
 package com.gusndem.gta5tools.radio.ui
 
-import android.os.Build
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import com.gusndem.gta5tools.appVersionName
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -62,6 +64,9 @@ fun SettingsScreen(
     contentPadding: PaddingValues
 ) {
     val extras = LocalConsoleExtras.current
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val en = state.lang == AppLang.EN
     var pendingNgAsset by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     val importNgLauncher = rememberLauncherForActivityResult(
@@ -271,18 +276,20 @@ fun SettingsScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    DiagnosticRow("Android SDK", "API ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
+                    DiagnosticRow(if (en) "Application" else "Aplikasi", "GTA 5 Tools")
                     Spacer(modifier = Modifier.height(6.dp))
-                    DiagnosticRow(
-                        "Opus Encoder",
-                        if (state.opusAvailable) state.opusEncoderName ?: "audio/opus" else "Unavailable"
-                    )
+                    DiagnosticRow(if (en) "Version" else "Versi", appVersionName(context))
                     Spacer(modifier = Modifier.height(6.dp))
-                    DiagnosticRow("AWC Cipher", "RSXXTEA (Built-in)")
+                    DiagnosticRow("Developer", "Gusndem")
                     Spacer(modifier = Modifier.height(6.dp))
-                    DiagnosticRow("RPF Engine", "RPF7 OPEN + Streaming")
-                    Spacer(modifier = Modifier.height(6.dp))
-                    DiagnosticRow("NG Cipher", if (state.ngReady) "Ready (WorldWide FM)" else "Waiting for key assets")
+                    DiagnosticRow("Platform", "Android")
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(onClick = {
+                        try { uriHandler.openUri("https://www.facebook.com/gusndem.randem") }
+                        catch (_: Exception) { android.widget.Toast.makeText(context, if (en) "Cannot open link" else "Tautan tidak dapat dibuka", android.widget.Toast.LENGTH_SHORT).show() }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Facebook • Gusndem Randem")
+                    }
                 }
             }
 
