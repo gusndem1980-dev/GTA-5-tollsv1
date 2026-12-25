@@ -112,9 +112,7 @@ class FuzzyRadioViewModel(application: Application) : AndroidViewModel(applicati
 
     private var activeBuildJob: Job? = null
     private var activeConvertJob: Job? = null
-    @Volatile
     @Volatile private var cancelBuildFlag = false
-    @Volatile
     @Volatile private var cancelConvertFlag = false
 
     init {
