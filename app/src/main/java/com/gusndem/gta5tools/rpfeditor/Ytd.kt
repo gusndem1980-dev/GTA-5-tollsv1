@@ -3178,6 +3178,36 @@ internal object Astc {
     ): ByteArray {
         val bw = format.blockWidth; val bh = format.blockHeight
         require(pixels.size == bw * bh && valid.size == bw * bh)
+        // Scan packed pixels before allocating floating-point candidates.
+        var constant = true
+        var first = 0
+        var seen = false
+        var allTransparent = true
+        var opaque = true
+        for (i in pixels.indices) if (valid[i]) {
+            val p = pixels[i]
+            if (!seen) { first = p; seen = true }
+            else if (p != first) constant = false
+            val alpha = p ushr 24
+            if (alpha != 0) allTransparent = false
+            if (alpha != 255) opaque = false
+        }
+        val out = ByteArray(16)
+        if (seen && (constant || allTransparent)) {
+            if (allTransparent) first = 0
+            setBits(out, 0, 0x1FC, 9)
+            setBit(out, 9, 0)
+            setBits(out, 10, 3, 2)
+            for (pos in 12 until 64) setBit(out, pos, 1)
+            val channels = intArrayOf(
+                (first ushr 16) and 0xFF, (first ushr 8) and 0xFF,
+                first and 0xFF, first ushr 24
+            )
+            for (ch in 0 until 4) {
+                setBits(out, 64 + ch * 16, channels[ch] * 257, 16)
+            }
+            return out
+        }
         val rgba = Array(bw * bh) { i ->
             val p = pixels[i]
             doubleArrayOf(
@@ -3187,36 +3217,6 @@ internal object Astc {
                 (p ushr 24).toDouble()
             )
         }
-        // Blok konstan: void-extent.
-        var constant = true
-        var first = -1
-        for (i in pixels.indices) if (valid[i]) {
-            if (first < 0) first = pixels[i]
-            else if (pixels[i] != first) { constant = false; break }
-        }
-        // Blok transparan penuh: void-extent transparan seperti
-        // encoder asli, apa pun RGB di bawah alpha 0. Ini juga
-        // membuat hasil deflate jauh lebih kecil.
-        val allTransparent = (0 until bw * bh).all {
-            !valid[it] || rgba[it][3] <= 0.0
-        }
-        if (allTransparent) first = 0
-        val out = ByteArray(16)
-        if ((constant || allTransparent) && first >= 0) {
-            setBits(out, 0, 0x1FC, 9)
-            setBit(out, 9, 0)
-            setBits(out, 10, 3, 2)
-            for (pos in 12 until 64) setBit(out, pos, 1)
-            val channels = intArrayOf(
-                (first ushr 16) and 0xFF, (first ushr 8) and 0xFF,
-                first and 0xFF, first ushr 24
-            )
-            for (c in 0 until 4) {
-                setBits(out, 64 + c * 16, channels[c] * 257, 16)
-            }
-            return out
-        }
-        val opaque = (0 until bw * bh).all { !valid[it] || rgba[it][3] >= 255.0 }
         val cem = if (opaque) 8 else 12
         val ncolour = if (cem == 8) 6 else 8
         // Fast two-stage ranking: quick PCA screen across layouts, then full fit on top 2
@@ -3257,7 +3257,7 @@ internal object Astc {
         return out
     }
 
-    private val astcWorkerCount = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
+    private val astcWorkerCount = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
     private val astcPool by lazy {
         java.util.concurrent.Executors.newFixedThreadPool(astcWorkerCount) { r ->
             Thread(r, "astc-encoder").apply { isDaemon = true }
@@ -3273,13 +3273,15 @@ internal object Astc {
         val blocksY = (height + bh - 1) / bh
         val totalBlocks = blocksX * blocksY
 
-        fun encodeRowRange(yStart: Int, yEnd: Int) {
+        fun encodeBlockRange(start: Int, end: Int) {
             val blockPixels = IntArray(bw * bh)
             val valid = BooleanArray(bw * bh)
-            for (by in yStart until yEnd) {
+            for (block in start until end) {
+                val by = block / blocksX
+                val bx = block % blocksX
                 val baseY = by * bh
                 val rowBase = outOffset + by * blocksX * 16
-                for (bx in 0 until blocksX) {
+                run {
                     val baseX = bx * bw
                     var idx = 0
                     for (y in 0 until bh) {
@@ -3302,19 +3304,19 @@ internal object Astc {
             }
         }
 
-        if (totalBlocks < 64 || blocksY < 2) {
-            encodeRowRange(0, blocksY)
+        if (totalBlocks < 64 || astcWorkerCount == 1) {
+            encodeBlockRange(0, totalBlocks)
             return
         }
 
-        val workers = min(astcWorkerCount, blocksY)
-        val rowsPerTask = (blocksY + workers - 1) / workers
+        val workers = min(astcWorkerCount, totalBlocks)
+        val blocksPerTask = (totalBlocks + workers - 1) / workers
         val futures = ArrayList<java.util.concurrent.Future<*>>(workers)
         for (w in 0 until workers) {
-            val yStart = w * rowsPerTask
-            val yEnd = min(blocksY, yStart + rowsPerTask)
-            if (yStart >= yEnd) break
-            futures.add(astcPool.submit { encodeRowRange(yStart, yEnd) })
+            val start = w * blocksPerTask
+            val end = min(totalBlocks, start + blocksPerTask)
+            if (start >= end) break
+            futures.add(astcPool.submit { encodeBlockRange(start, end) })
         }
         var firstError: Throwable? = null
         for (f in futures) {
