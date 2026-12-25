@@ -374,6 +374,7 @@ internal fun AppDialogsHost(
 
         is AppDialog.SingleReplacePreview -> {
             val kind = dialog.preview.kind
+            var convertYtd by remember(dialog.file) { mutableStateOf(controller.pcConvertEnabled) }
             AlertDialog(
                 onDismissRequest = { dialog.file.delete(); dismiss() },
                 title = { Text(tr(en, "Konfirmasi Replace", "Confirm Replace")) },
@@ -381,7 +382,7 @@ internal fun AppDialogsHost(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(dialog.preview.head, style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            dialog.preview.conclusion(en, controller.pcConvertEnabled, controller.yddConvertEnabled),
+                            dialog.preview.conclusion(en, convertYtd, controller.yddConvertEnabled),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -389,8 +390,8 @@ internal fun AppDialogsHost(
                             SwitchSettingRow(
                                 title = tr(en, "Konversi .ytd PC → Android", "Convert .ytd PC → Android"),
                                 subtitle = null,
-                                checked = controller.pcConvertEnabled,
-                                onCheckedChange = { controller.setPcConvert(it) }
+                                checked = convertYtd,
+                                onCheckedChange = { convertYtd = it }
                             )
                         } else if (kind == PreviewKind.YDD) {
                             SwitchSettingRow(
@@ -408,7 +409,7 @@ internal fun AppDialogsHost(
                 confirmButton = {
                     TextButton(onClick = {
                         dismiss()
-                        controller.proceedSingleReplace(dialog.file, dialog.entry)
+                        controller.proceedSingleReplace(dialog.file, dialog.entry, convertYtd)
                     }) {
                         Text(tr(en, "Lanjut", "Replace"))
                     }
