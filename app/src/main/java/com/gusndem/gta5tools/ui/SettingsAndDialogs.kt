@@ -620,6 +620,14 @@ internal fun AppDialogsHost(
 
 @Composable
 internal fun ProgressOverlayDialog(state: ProgressState) {
+    val started = remember { android.os.SystemClock.elapsedRealtime() }
+    var elapsed by remember { mutableStateOf(0L) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            elapsed = (android.os.SystemClock.elapsedRealtime() - started) / 1000
+            kotlinx.coroutines.delay(1000)
+        }
+    }
     Dialog(onDismissRequest = {}) {
         Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 4.dp) {
             Column(
@@ -635,6 +643,7 @@ internal fun ProgressOverlayDialog(state: ProgressState) {
                         }
                     }
                 }
+                Text("%02d:%02d".format(elapsed / 60, elapsed % 60), style = MaterialTheme.typography.bodySmall)
                 state.onCancel?.let { cancel ->
                     TextButton(onClick = cancel) { Text(state.cancelLabel) }
                 }

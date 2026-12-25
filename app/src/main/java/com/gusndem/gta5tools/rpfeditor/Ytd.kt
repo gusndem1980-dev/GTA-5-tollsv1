@@ -3482,7 +3482,7 @@ internal object YtdConvert {
      * cocok dengan asli ASTC menjadi ASTC block size sama, dimensi
      * dan mip sama dengan asli (resize bilinear bila berbeda).
      */
-    fun convertIfNeeded(incomingBytes: ByteArray, originalBytes: ByteArray): Result? {
+    fun convertIfNeeded(incomingBytes: ByteArray, originalBytes: ByteArray, onTextureProgress: ((Int, Int) -> Unit)? = null): Result? {
         val incoming = YtdFile.parse(incomingBytes)
         if (!incoming.textures.any { needsConvertTexture(it) }) return null
         val original = YtdFile.parse(originalBytes)
@@ -3490,6 +3490,8 @@ internal object YtdConvert {
             it.name.lowercase(Locale.US)
         }
         var converted = 0
+        val totalTextures = incoming.textures.count { needsConvertTexture(it) }
+        onTextureProgress?.invoke(0, totalTextures)
         val targetFormats = mutableListOf<String>()
         // Hasil konversi per indeks tekstur asli, untuk jalur
         // in-place yang mempertahankan system segment asli persis.
@@ -3606,6 +3608,7 @@ internal object YtdConvert {
                 inPlacePossible = false
             }
             converted++
+            onTextureProgress?.invoke(converted, totalTextures)
             if (target.label !in targetFormats) targetFormats.add(target.label)
         }
         if (converted == 0) return null

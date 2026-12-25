@@ -896,7 +896,7 @@ internal class RpfEditorController(private val appContext: Context) {
         return ReplacePreview("$originalName\n${AppHelpers.textureBrief(infos)} → $targetBrief", verdict)
     }
 
-    fun convertIfNeeded(file: File, entry: Rpf7Entry?, convertYtd: Boolean = pcConvertEnabled): ConvertOutcome {
+    fun convertIfNeeded(file: File, entry: Rpf7Entry?, convertYtd: Boolean = pcConvertEnabled, onTextureProgress: ((Int, Int) -> Unit)? = null): ConvertOutcome {
         val isYddFile = file.name.endsWith(".ydd", true) || entry?.name?.endsWith(".ydd", true) == true
         if (isYddFile) {
             if (!yddConvertEnabled) return ConvertOutcome(file, false)
@@ -938,7 +938,7 @@ internal class RpfEditorController(private val appContext: Context) {
         if (!incomingInfos.any { YtdConvert.needsConvertTexture(it) }) return ConvertOutcome(file, false)
         val originalBytes = extractEntryBytes(entry)
         YtdFile.summarize(originalBytes)
-        val result = YtdConvert.convertIfNeeded(incomingBytes, originalBytes) ?: return ConvertOutcome(file, false)
+        val result = YtdConvert.convertIfNeeded(incomingBytes, originalBytes, onTextureProgress) ?: return ConvertOutcome(file, false)
         val converted = File(cacheDir, "staged_${System.nanoTime()}_converted_${AppHelpers.cleanFileName(file.name)}")
         converted.writeBytes(result.bytes)
         file.delete()
@@ -976,7 +976,14 @@ internal class RpfEditorController(private val appContext: Context) {
             cancelLabel = tr(isEnglish, "Batal", "Cancel"), onCancel = cancel)
         worker.execute {
             try {
-                val outcome = convertIfNeeded(file, entry, convertYtd)
+                val outcome = convertIfNeeded(file, entry, convertYtd) { done, total ->
+                    onUi {
+                        if (!cancelled.get()) progress = ProgressState(
+                            tr(isEnglish, "Konversi tekstur $done/$total", "Converting textures $done/$total"),
+                            entry.name, done, total, tr(isEnglish, "Batal", "Cancel"), cancel
+                        )
+                    }
+                }
                 onUi {
                     progress = null
                     if (cancelled.get()) {
@@ -1145,7 +1152,20 @@ internal class RpfEditorController(private val appContext: Context) {
                                         item.file.copyTo(it, overwrite = true)
                                     }
                                 } else item.file
-                                val outcome = convertIfNeeded(srcCopy, targetEntry, convertYtd)
+                                val outcome = try {
+                                    convertIfNeeded(srcCopy, targetEntry, convertYtd) { done, total ->
+                                        onUi {
+                                            if (!cancelled.get()) progress = ProgressState(
+                                                tr(isEnglish, "Memproses file ${idx + 1}/${items.size} • ${idx.toLong() * 100 / items.size}%", "Processing file ${idx + 1}/${items.size} • ${idx.toLong() * 100 / items.size}%"),
+                                                item.originalName + "\n" + tr(isEnglish, "Tekstur $done/$total", "Textures $done/$total"),
+                                                idx, items.size, tr(isEnglish, "Batal", "Cancel"), cancel
+                                            )
+                                        }
+                                    }
+                                } catch (e: Throwable) {
+                                    if (srcCopy != item.file) srcCopy.delete()
+                                    throw e
+                                }
                                 onUi {
                                     stagedDeletions.remove(tp)
                                     stagedReplacements[tp]?.delete()
