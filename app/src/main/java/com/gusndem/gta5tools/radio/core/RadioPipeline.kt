@@ -972,13 +972,21 @@ object RadioPipeline {
         val plain = ngCtx.plainToc.copyOf()
         val pdv = ByteBuffer.wrap(plain).order(ByteOrder.LITTLE_ENDIAN)
         for (e in entries) {
-            if (e.kind == RpfEngine.EntryKind.DIR || e.name !in replaced) continue
+            if (e.kind == RpfEngine.EntryKind.DIR) continue
             val p = e.index * 16
             val o512 = (offsets[e.index] ?: 0L) / 512L
+            require(o512 in 0L..0x7FFFFFL) { "NG RPF offset overflow" }
             plain[p + 5] = (o512 and 0xFFL).toByte()
             plain[p + 6] = ((o512 shr 8) and 0xFFL).toByte()
             plain[p + 7] = ((o512 shr 16) and 0xFFL).toByte()
-            pdv.putInt(p + 8, (lens[e.index] ?: 0L).toInt())
+            if (e.name in replaced) {
+                val len = lens[e.index] ?: 0L
+                require(len in 1L..0xFFFFFFFFL && e.metadata == 0L) { "Unsupported NG replacement metadata" }
+                plain[p + 2] = 0
+                plain[p + 3] = 0
+                plain[p + 4] = 0
+                pdv.putInt(p + 8, len.toInt())
+            }
         }
         val outIdx = NgCipher.keyIndex(ngCtx.jazz.file, totalSize)
         val encToc = NgCipher.encrypt(plain, outIdx)
@@ -1004,12 +1012,14 @@ object RadioPipeline {
                 check()
                 val total = lens[e.index] ?: 0L
                 if (e.name in replaced) {
+                    require(tempFiles[e.name]!!.length() == total) { "NG replacement length mismatch" }
                     FileInputStream(tempFiles[e.name]!!).use { fis ->
                         val buf = copyBuffer
                         var copied = 0L
                         while (copied < total) {
-                            val r = fis.read(buf)
-                            if (r <= 0) break
+                            check()
+                            val r = fis.read(buf, 0, min(buf.size.toLong(), total - copied).toInt())
+                            if (r <= 0) throw java.io.EOFException("Truncated NG replacement")
                             writeBytes(buf, r)
                             copied += r
                         }
@@ -1025,6 +1035,7 @@ object RadioPipeline {
                         done += n
                     }
                 }
+                require(written == target + total) { "NG payload length mismatch" }
                 val frac = if (totalSize > 0L) written.toFloat() / totalSize else 1f
                 onProgress(BuildProgress(0.92f + 0.08f * frac, AppStrings.progressAssembling()))
             }
@@ -1032,7 +1043,26 @@ object RadioPipeline {
                 val need = min(CHUNK.toLong(), totalSize - written).toInt()
                 writeBytes(ZEROS, need)
             }
+            require(written == totalSize) { "NG output length mismatch" }
             out.flush()
+            out.fd.sync()
+        }
+        RandomAccessFile(outFile, "r").use { verify ->
+            require(verify.length() == totalSize)
+            val raw = readRange(verify, 0L, ngCtx.tocLen)
+            require(raw.size == ngCtx.tocLen && raw.copyOfRange(0, 16).contentEquals(ngCtx.headerRaw))
+            val decoded = NgCipher.decrypt(raw.copyOfRange(16, raw.size), outIdx)
+            require(decoded.contentEquals(plain)) { "NG TOC readback mismatch" }
+            ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).putInt(12, RpfEngine.OPEN_MAGIC)
+            System.arraycopy(decoded, 0, raw, 16, decoded.size)
+            val parsed = RpfEngine.parseRpf(raw)
+            validateBinaryRanges(parsed.entries, ngCtx.tocLen, totalSize)
+            for (entry in parsed.entries) {
+                if (entry.kind == RpfEngine.EntryKind.BIN && entry.name in replaced) {
+                    check()
+                    require(readIdentity(verify, entry) != null) { "Invalid NG AWC: ${entry.name}" }
+                }
+            }
         }
     }
 
