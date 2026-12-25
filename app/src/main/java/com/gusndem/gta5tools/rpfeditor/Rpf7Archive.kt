@@ -203,6 +203,20 @@ data class Rpf7Archive(
                     }
                 }
             }
+            require(visited.all { it }) { "Unreachable archive entries." }
+            val ranges = result.filter { it.kind != RpfEntryKind.DIRECTORY }
+                .map {
+                    val length = if (it.kind == RpfEntryKind.BINARY && it.storedSize == 0L)
+                        it.uncompressedSize else it.storedSize
+                    it.dataOffset to length
+                }.filter { it.second > 0L }.sortedBy { it.first }
+            var previousEnd = dataStart
+            for ((offset, length) in ranges) {
+                require(offset >= previousEnd && length <= fileLength - offset) {
+                    "Overlapping or out-of-bounds archive payload."
+                }
+                previousEnd = offset + length
+            }
             return Rpf7Archive(count, namesLength, encryption, result)
         }
 
