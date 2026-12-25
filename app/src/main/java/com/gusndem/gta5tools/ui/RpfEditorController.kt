@@ -1099,7 +1099,7 @@ internal class RpfEditorController(private val appContext: Context) {
         }
     }
 
-    fun applyBatchPlan(items: List<BatchPlanItem>, initialSkipped: List<String>) {
+    fun applyBatchPlan(items: List<BatchPlanItem>, initialSkipped: List<String>, convertYtd: Boolean = pcConvertEnabled) {
         val parsed = archive ?: return
         progress = ProgressState(tr(isEnglish, "Menerapkan batch…", "Applying batch…"), "", 0, items.size)
         worker.execute {
@@ -1120,7 +1120,7 @@ internal class RpfEditorController(private val appContext: Context) {
                                         item.file.copyTo(it, overwrite = true)
                                     }
                                 } else item.file
-                                val outcome = convertIfNeeded(srcCopy, targetEntry)
+                                val outcome = convertIfNeeded(srcCopy, targetEntry, convertYtd)
                                 onUi {
                                     stagedDeletions.remove(tp)
                                     stagedReplacements[tp]?.delete()
