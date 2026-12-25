@@ -14,10 +14,22 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    outputs:
+      version: ${{ steps.version.outputs.name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Read application version
+        id: version
+        run: |
+          VERSION=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::Tag does not match application version."
+            exit 1
+          fi
+          echo "name=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -87,7 +99,7 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GTA5Tools-v1.0.0-debug
+          name: GTA5Tools-v${{ steps.version.outputs.name }}-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
@@ -114,15 +126,15 @@ jobs:
           bash gradlew assembleRelease --stacktrace
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
           mkdir -p release-output
-          cp app/build/outputs/apk/release/app-release.apk release-output/GTA5Tools-v1.0.0.apk
-          (cd release-output && sha256sum GTA5Tools-v1.0.0.apk > GTA5Tools-v1.0.0.apk.sha256)
+          cp app/build/outputs/apk/release/app-release.apk release-output/GTA5Tools-v${{ steps.version.outputs.name }}.apk
+          (cd release-output && sha256sum GTA5Tools-v${{ steps.version.outputs.name }}.apk > GTA5Tools-v${{ steps.version.outputs.name }}.apk.sha256)
           ls -lh release-output/
 
       - name: Upload signed release APK
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: GTA5Tools-v1.0.0-release
+          name: GTA5Tools-v${{ steps.version.outputs.name }}-release
           path: release-output/*
           if-no-files-found: ignore
 
@@ -135,12 +147,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: GTA5Tools-v1.0.0-release
+          name: GTA5Tools-v${{ needs.build.outputs.version }}-release
           path: release-output
       - name: Verify checksum and publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-output
-          sha256sum -c GTA5Tools-v1.0.0.apk.sha256
-          gh release create "$GITHUB_REF_NAME" GTA5Tools-v1.0.0.apk GTA5Tools-v1.0.0.apk.sha256 --repo "$GITHUB_REPOSITORY" --verify-tag --title "GTA 5 Tools $GITHUB_REF_NAME" --notes "Initial stable release. RPF7 editor with nested archive support, YTD texture editor and PC-to-Android conversion, Radio Studio, backup and verified saving, bilingual UI, optimized signed APK. Back up game files before editing."
+          sha256sum -c GTA5Tools-v${{ needs.build.outputs.version }}.apk.sha256
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" GTA5Tools-v${{ needs.build.outputs.version }}.apk GTA5Tools-v${{ needs.build.outputs.version }}.apk.sha256 --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" GTA5Tools-v${{ needs.build.outputs.version }}.apk GTA5Tools-v${{ needs.build.outputs.version }}.apk.sha256 --repo "$GITHUB_REPOSITORY" --verify-tag --title "GTA 5 Tools $GITHUB_REF_NAME" --notes "Initial stable release. RPF7 editor with nested archive support, YTD texture editor and PC-to-Android conversion, Radio Studio, backup and verified saving, bilingual UI, optimized signed APK. Back up game files before editing."
+          fi
