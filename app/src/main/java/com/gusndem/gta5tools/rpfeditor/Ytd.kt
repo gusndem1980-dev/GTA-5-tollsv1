@@ -2090,13 +2090,12 @@ internal object TexCodec {
         val x1 = min(width - 1, x0 + 1)
         val tx = fx - x0
         var pa = 0.0; var pr = 0.0; var pg = 0.0; var pb = 0.0
-        val corners = arrayOf(
-            Triple(x0, y0, (1 - tx) * (1 - ty)),
-            Triple(x1, y0, tx * (1 - ty)),
-            Triple(x0, y1, (1 - tx) * ty),
-            Triple(x1, y1, tx * ty)
-        )
-        for ((sx, sy, wgt) in corners) {
+        // Four scalar samples; no per-pixel arrays or boxed triples.
+        for (corner in 0..3) {
+            val sx = if ((corner and 1) == 0) x0 else x1
+            val sy = if (corner < 2) y0 else y1
+            val wgt = (if ((corner and 1) == 0) 1 - tx else tx) *
+                (if (corner < 2) 1 - ty else ty)
             val px = pixels[sy * width + sx]
             val a = (px ushr 24).toDouble()
             pa += a * wgt
@@ -2201,38 +2200,9 @@ internal object TexCodec {
         if (width == newWidth && height == newHeight) return pixels
         val out = IntArray(newWidth * newHeight)
         for (y in 0 until newHeight) {
-            val fy = if (newHeight == 1) 0.0
-                else y.toDouble() * (height - 1) / (newHeight - 1)
-            val y0 = fy.toInt().coerceIn(0, height - 1)
-            val y1 = min(height - 1, y0 + 1)
-            val ty = fy - y0
             for (x in 0 until newWidth) {
-                val fx = if (newWidth == 1) 0.0
-                    else x.toDouble() * (width - 1) / (newWidth - 1)
-                val x0 = fx.toInt().coerceIn(0, width - 1)
-                val x1 = min(width - 1, x0 + 1)
-                val tx = fx - x0
-                var pa = 0.0; var pr = 0.0; var pg = 0.0; var pb = 0.0
-                val corners = arrayOf(
-                    Triple(x0, y0, (1 - tx) * (1 - ty)),
-                    Triple(x1, y0, tx * (1 - ty)),
-                    Triple(x0, y1, (1 - tx) * ty),
-                    Triple(x1, y1, tx * ty)
-                )
-                for ((sx, sy, wgt) in corners) {
-                    val p = pixels[sy * width + sx]
-                    val a = (p ushr 24).toDouble()
-                    pa += a * wgt
-                    pr += ((p ushr 16) and 0xFF) * a / 255.0 * wgt
-                    pg += ((p ushr 8) and 0xFF) * a / 255.0 * wgt
-                    pb += (p and 0xFF) * a / 255.0 * wgt
-                }
-                val aOut = pa.coerceIn(0.0, 255.0)
-                fun unpremul(v: Double): Int =
-                    if (aOut < 0.5) 0
-                    else (v * 255.0 / aOut).toInt().coerceIn(0, 255)
-                out[y * newWidth + x] = argb(
-                    aOut.toInt(), unpremul(pr), unpremul(pg), unpremul(pb)
+                out[y * newWidth + x] = sampleResized(
+                    pixels, width, height, newWidth, newHeight, x, y
                 )
             }
         }
@@ -3531,7 +3501,6 @@ internal object YtdConvert {
             val preserveName = tex.format == TexFormat.A8R8G8B8 &&
                 isPcStructTexture(tex)
             val decoded = TexCodec.decodeMip0(tex.format, tex.width, tex.height, tex.dataSlice())
-            val hasAlpha = decoded.any { (it ushr 24) < 255 }
             var matched = originalByName[tex.name.lowercase(Locale.US)]
             if (matched == null && incoming.textures.size == 1 &&
                 original.textures.size == 1
@@ -3570,7 +3539,8 @@ internal object YtdConvert {
                     targetWidth = tex.width; targetHeight = tex.height
                     targetLevels = tex.levels
                 }
-                matched != null && matched.format == TexFormat.X8R8G8B8 && !hasAlpha -> {
+                matched != null && matched.format == TexFormat.X8R8G8B8 &&
+                    decoded.none { (it ushr 24) < 255 } -> {
                     target = TexFormat.X8R8G8B8
                     targetWidth = tex.width; targetHeight = tex.height
                     targetLevels = tex.levels
