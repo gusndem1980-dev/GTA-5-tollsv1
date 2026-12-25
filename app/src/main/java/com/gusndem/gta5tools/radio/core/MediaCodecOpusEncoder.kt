@@ -59,7 +59,12 @@ class MediaCodecOpusEncoder(bitrate: Int) : OpusChannelEncoder {
                 throw e
             }
         }
-        codec.start()
+        try {
+            codec.start()
+        } catch (e: Exception) {
+            codec.release()
+            throw e
+        }
     }
 
     override fun encode(pcmFrame: ShortArray): ByteArray {
@@ -127,20 +132,22 @@ class MediaCodecOpusEncoder(bitrate: Int) : OpusChannelEncoder {
             while (sent < nFrames) {
                 val inIdx = codec.dequeueInputBuffer(0L)
                 if (inIdx < 0) break
-                val buf = codec.getInputBuffer(inIdx) ?: break
-                if (buf.capacity() < frameBytes) {
-                    codec.queueInputBuffer(inIdx, 0, 0, frameIndex * 20_000L, 0)
-                    break
+                val buf = codec.getInputBuffer(inIdx)
+                if (buf == null || buf.capacity() < frameBytes) {
+                    throw IllegalStateException("Opus encoder input buffer unavailable or too small")
                 }
                 val fStart = sent * AwcEngine.FRAME
-                val copyLen = minOf(AwcEngine.FRAME, winLen - fStart)
-                if (copyLen < AwcEngine.FRAME) frameBuf.fill(0)
-                if (copyLen > 0) {
-                    System.arraycopy(win, fStart, frameBuf, 0, copyLen)
-                }
+                val copyLen = minOf(AwcEngine.FRAME, winLen - fStart).coerceAtLeast(0)
                 buf.clear()
                 buf.order(ByteOrder.LITTLE_ENDIAN)
-                buf.asShortBuffer().put(frameBuf)
+                val pcm = buf.asShortBuffer()
+                if (copyLen == AwcEngine.FRAME) {
+                    pcm.put(win, fStart, copyLen)
+                } else {
+                    frameBuf.fill(0)
+                    if (copyLen > 0) System.arraycopy(win, fStart, frameBuf, 0, copyLen)
+                    pcm.put(frameBuf)
+                }
                 codec.queueInputBuffer(inIdx, 0, frameBytes, frameIndex * 20_000L, 0)
                 sent++
                 frameIndex++
