@@ -113,9 +113,9 @@ class FuzzyRadioViewModel(application: Application) : AndroidViewModel(applicati
     private var activeBuildJob: Job? = null
     private var activeConvertJob: Job? = null
     @Volatile
-    private var cancelBuildFlag = false
+    @Volatile private var cancelBuildFlag = false
     @Volatile
-    private var cancelConvertFlag = false
+    @Volatile private var cancelConvertFlag = false
 
     init {
         val lang = if (com.gusndem.gta5tools.AppPrefs.isEnglish(application)) AppLang.EN else AppLang.ID
@@ -817,6 +817,8 @@ class FuzzyRadioViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     override fun onCleared() {
+        cancelBuildFlag = true
+        cancelConvertFlag = true
         super.onCleared()
         previewPlayer.stop()
         activeBuildJob?.cancel()

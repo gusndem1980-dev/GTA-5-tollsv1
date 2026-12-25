@@ -123,6 +123,8 @@ internal class RpfEditorController(private val appContext: Context) {
     val ytdRowPreviews = mutableStateMapOf<String, Bitmap?>()
     private val ytdPreviewPending = mutableSetOf<String>()
     private val ytdPreviewLock = Any()
+    private var previewGeneration = 0L
+    private val maxRowPreviews = 256
 
     fun ytdPreviewKey(entry: Rpf7Entry): String {
         val staged = stagedReplacements[entry.displayPath]
@@ -131,10 +133,9 @@ internal class RpfEditorController(private val appContext: Context) {
     }
 
     fun clearYtdRowPreviews() {
-        synchronized(ytdPreviewLock) { ytdPreviewPending.clear() }
-        val toRecycle = ytdRowPreviews.values.toList()
+        synchronized(ytdPreviewLock) { previewGeneration++; ytdPreviewPending.clear() }
+        // Compose may still hold the bitmap until the next frame; let GC reclaim it.
         ytdRowPreviews.clear()
-        toRecycle.forEach { if (it != null && !it.isRecycled) it.recycle() }
     }
 
     fun requestYtdRowPreview(entry: Rpf7Entry) {
@@ -144,14 +145,16 @@ internal class RpfEditorController(private val appContext: Context) {
         if (size <= 0L || size > 32L * 1024 * 1024) return
         val key = ytdPreviewKey(entry)
         if (key in ytdRowPreviews) return
-        synchronized(ytdPreviewLock) {
-            if (!ytdPreviewPending.add(key)) return
+        val generation = synchronized(ytdPreviewLock) {
+            if (ytdPreviewPending.size >= 64 || !ytdPreviewPending.add(key)) return
+            previewGeneration
         }
         val nestedSource = currentArchiveFile
         val topUri = selectedUri
         previewExecutor.execute {
             var bmp: Bitmap? = null
             try {
+                if (synchronized(ytdPreviewLock) { generation != previewGeneration }) return@execute
                 val bytes = if (staged != null && staged.isFile) {
                     staged.readBytes()
                 } else {
@@ -163,6 +166,7 @@ internal class RpfEditorController(private val appContext: Context) {
                                 ?: throw IllegalStateException("No source")
                             src.use { pfd -> Rpf7Archive.extractEntry(pfd, entry, out) }
                         }
+                        require(temp.length() <= 32L * 1024 * 1024) { "Preview exceeds size limit" }
                         temp.readBytes()
                     } finally {
                         temp.delete()
@@ -181,8 +185,13 @@ internal class RpfEditorController(private val appContext: Context) {
             } finally {
                 val finalBmp = bmp
                 onUi {
-                    synchronized(ytdPreviewLock) { ytdPreviewPending.remove(key) }
-                    ytdRowPreviews[key] = finalBmp
+                    val valid = synchronized(ytdPreviewLock) {
+                        if (generation != previewGeneration) false else { ytdPreviewPending.remove(key); true }
+                    }
+                    if (valid) {
+                        if (ytdRowPreviews.size >= maxRowPreviews) ytdRowPreviews.keys.firstOrNull()?.let { ytdRowPreviews.remove(it) }
+                        ytdRowPreviews[key] = finalBmp
+                    } else finalBmp?.recycle()
                 }
             }
         }
@@ -288,7 +297,7 @@ internal class RpfEditorController(private val appContext: Context) {
     fun refreshCacheSize() {
         worker.execute {
             val bytes = try {
-                cacheDir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+                cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             } catch (_: Throwable) { 0L }
             onUi { cacheBytes = bytes }
         }
@@ -316,7 +325,8 @@ internal class RpfEditorController(private val appContext: Context) {
         val entries = files.filter { it.isFile }.map {
             CacheCleanup.Entry(it.absolutePath, it.name, it.length(), it.lastModified())
         }
-        val toDelete = CacheCleanup.plan(entries, keepPaths, System.currentTimeMillis(), keepNewestRecovery)
+        val protectedPaths = keepPaths + files.filter { it.name.startsWith("rpf-recovery-") }.map { it.absolutePath }
+        val toDelete = CacheCleanup.plan(entries, protectedPaths, System.currentTimeMillis(), keepNewestRecovery)
         for (p in toDelete) {
             try { File(p).delete() } catch (_: Throwable) {}
         }
@@ -324,8 +334,8 @@ internal class RpfEditorController(private val appContext: Context) {
     }
 
     fun clearCacheManually() {
-        if (autoRebuildRunning) {
-            toast("Tunggu simpan otomatis selesai.", "Wait for auto-save to finish.")
+        if (autoRebuildRunning || progress != null) {
+            toast("Tunggu proses selesai.", "Wait for the current operation to finish.")
             return
         }
         worker.execute {

@@ -83,7 +83,7 @@ class EditorActivity : ComponentActivity() {
                 onDispose {
                     controller.clearYtdRowPreviews()
                     controller.worker.shutdown()
-                    controller.previewExecutor.shutdown()
+                    controller.previewExecutor.shutdownNow()
                 }
             }
 

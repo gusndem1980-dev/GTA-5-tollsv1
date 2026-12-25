@@ -77,6 +77,11 @@ object SafeUriWriter {
         require(sourceFile.isFile && sourceFile.length() == expectedSize && expectedSize > 0L)
         val expected = digest(FileInputStream(sourceFile))
         check(expected.first == expectedSize)
+        val originalSize = resolver.openFileDescriptor(targetUri, "r")?.use { it.statSize } ?: -1L
+        val available = sourceFile.absoluteFile.parentFile?.usableSpace ?: 0L
+        if (originalSize > 0L && available > 0L) {
+            require(available >= originalSize) { "Insufficient storage for verified recovery backup" }
+        }
         val backup = File.createTempFile("rpf-recovery-", ".bak", sourceFile.absoluteFile.parentFile)
         var preserveBackup = false
         try {
