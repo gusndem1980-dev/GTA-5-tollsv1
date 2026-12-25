@@ -28,7 +28,8 @@ object RpfEngine {
         val offset: Long = 0,
         val unc: Long = 0,
         val start: Int = 0,
-        val count: Int = 0
+        val count: Int = 0,
+        val metadata: Long = 0
     ) {
         val storedLength: Long
             get() = if (size != 0L) size else unc
@@ -64,10 +65,12 @@ object RpfEngine {
         val namesLen = dv.getInt(8)
         val enc = dv.getInt(12)
         require(enc == OPEN_MAGIC) { "RPF is not OPEN format" }
+        require(count in 1..500_000 && namesLen in 1..64 * 1024 * 1024) { "Invalid RPF TOC dimensions" }
         val namesOff = 16 + count * 16
-        require(tocBytes.size >= namesOff + namesLen) { "Truncated RPF TOC" }
+        require(tocBytes.size.toLong() >= namesOff.toLong() + namesLen) { "Truncated RPF TOC" }
 
         fun readName(relOff: Int): String {
+            require(relOff in 0 until namesLen) { "Invalid RPF name offset" }
             val sb = StringBuilder()
             var p = namesOff + relOff
             val limit = namesOff + namesLen
@@ -75,6 +78,7 @@ object RpfEngine {
                 sb.append((tocBytes[p].toInt() and 0xFF).toChar())
                 p++
             }
+            require(p < limit) { "Unterminated RPF name" }
             return sb.toString()
         }
 
@@ -107,7 +111,8 @@ object RpfEngine {
                         name = readName(nameOff),
                         size = size,
                         offset = (off24 and 0x7FFFFFL) * 512L,
-                        unc = dv.getInt(p + 8).toLong() and 0xFFFFFFFFL
+                        unc = dv.getInt(p + 8).toLong() and 0xFFFFFFFFL,
+                        metadata = dv.getInt(p + 12).toLong() and 0xFFFFFFFFL
                     )
                 )
             }
@@ -120,6 +125,10 @@ object RpfEngine {
         lens: Map<Int, Long>,
         replaced: Set<String>
     ): RebuildPlan {
+        require(entries.none { it.kind == EntryKind.RES }) { "Resource rebuild is not supported by Radio Studio" }
+        require(entries.map { it.index } == entries.indices.toList()) { "Invalid RPF entry indices" }
+        require(entries.filter { it.name in replaced }.all { it.kind == EntryKind.BIN && it.metadata == 0L }) { "Cannot replace encrypted or non-binary entry" }
+        require(replaced.all { name -> entries.count { it.kind == EntryKind.BIN && it.name == name } == 1 }) { "Ambiguous replacement name" }
         val blob = ArrayList<Byte>(256)
         blob.add(0)
         val offs = HashMap<String, Int>()
@@ -128,7 +137,7 @@ object RpfEngine {
             if (en.name.isNotEmpty() && !offs.containsKey(en.name)) {
                 offs[en.name] = blob.size
                 for (ch in en.name) {
-                    blob.add((ch.code and 0x7F).toByte())
+                    blob.add((ch.code and 0xFF).toByte())
                 }
                 blob.add(0)
             }
@@ -142,6 +151,7 @@ object RpfEngine {
             if (en.kind == EntryKind.DIR) continue
             offsets[en.index] = off
             val len = lens[en.index] ?: en.storedLength
+            require(len in 0L..0xFFFFFFFFL && off / 512L <= 0x7FFFFFL) { "RPF entry exceeds format limits" }
             off = align512(off + len)
         }
         val totalSize = off
@@ -163,6 +173,7 @@ object RpfEngine {
                 dv.putInt(p + 8, en.start)
                 dv.putInt(p + 12, en.count)
             } else {
+                require(nameOff <= 0xFFFF) { "RPF name offset exceeds format limit" }
                 dv.putShort(p, nameOff.toShort())
                 val isReplaced = en.name in replaced
                 val newLen = lens[en.index] ?: en.storedLength
@@ -176,7 +187,7 @@ object RpfEngine {
                 toc[p + 6] = ((o512 shr 8) and 0xFFL).toByte()
                 toc[p + 7] = ((o512 shr 16) and 0xFFL).toByte()
                 dv.putInt(p + 8, unc.toInt())
-                dv.putInt(p + 12, 0)
+                dv.putInt(p + 12, if (isReplaced) 0 else en.metadata.toInt())
             }
         }
         System.arraycopy(namesBlob, 0, toc, 16 + count * 16, namesBlob.size)
