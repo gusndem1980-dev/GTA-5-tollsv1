@@ -57,9 +57,23 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var hasModifiedBackup by mutableStateOf(installer.hasModifiedBackup)
         private set
+    var hasFastBackup by mutableStateOf(installer.hasFastBackup)
+        private set
+    var fastInstall by mutableStateOf(false)
+        private set
 
     fun chooseBackupMode(modified: Boolean) {
-        if (!busy && !hasBackup) modifiedOnly = modified
+        if (!busy && !hasBackup) {
+            fastInstall = false
+            modifiedOnly = modified
+        }
+    }
+
+    fun chooseFastInstall() {
+        if (!busy && !hasBackup) {
+            fastInstall = true
+            modifiedOnly = true
+        }
     }
 
     fun selectPackage(uri: Uri) {
@@ -102,10 +116,19 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
         val folder = tree ?: return
         if (busy || hasBackup || pack?.unsupported?.isNotEmpty() != false) return
         val mode = modifiedOnly
+        val fast = fastInstall
         runTask {
-            val count = installer.install(file, folder, mode, ::progress)
-            if (mode) "Installed $count operation(s). Modified-files backup retained."
-            else "Installed $count operation(s). Full archive backup retained."
+            val start = android.os.SystemClock.elapsedRealtime()
+            val count = if (fast) installer.installFast(file, folder, ::progress)
+                else installer.install(file, folder, mode, ::progress)
+            val seconds = (android.os.SystemClock.elapsedRealtime() - start) / 1000.0
+            val duration = String.format(java.util.Locale.US, "%.2f s", seconds)
+            when {
+                installer.hasFastBackup -> "Fast install: $count operation(s) in $duration. Original files backed up."
+                fast -> "Safe rebuild fallback: $count operation(s) in $duration. Modified-files backup retained."
+                mode -> "Installed $count operation(s) in $duration. Modified-files backup retained."
+                else -> "Installed $count operation(s) in $duration. Full archive backup retained."
+            }
         }
     }
 
@@ -113,8 +136,12 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
         if (busy || !hasBackup) return
         runTask {
             val modified = installer.hasModifiedBackup
+            val fast = installer.hasFastBackup
+            val start = android.os.SystemClock.elapsedRealtime()
             installer.restore(::progress)
-            if (modified) "Original entries restored and verified in rebuilt archives."
+            val duration = String.format(java.util.Locale.US, "%.2f s", (android.os.SystemClock.elapsedRealtime() - start) / 1000.0)
+            if (fast) "Fast restore verified in $duration. Original TOC and length restored."
+            else if (modified) "Original entries restored and verified in rebuilt archives."
             else "Original RPF archives restored and verified."
         }
     }
@@ -146,6 +173,7 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 hasBackup = installer.hasBackup
                 hasModifiedBackup = installer.hasModifiedBackup
+                hasFastBackup = installer.hasFastBackup
                 busy = false
             }
         }
@@ -213,18 +241,27 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                     if (!model.hasBackup) {
                         Text(tr("Mode backup", "Backup mode"), style = MaterialTheme.typography.titleMedium)
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            RadioButton(selected = !model.modifiedOnly, onClick = { model.chooseBackupMode(false) }, enabled = !model.busy)
+                            RadioButton(selected = !model.modifiedOnly && !model.fastInstall, onClick = { model.chooseBackupMode(false) }, enabled = !model.busy)
                             Column {
                                 Text(tr("Arsip penuh (disarankan)", "Full archive (recommended)"))
                                 Text(tr("Restore RPF identik dengan original.", "Byte-identical original RPF restore."), style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            RadioButton(selected = model.modifiedOnly, onClick = { model.chooseBackupMode(true) }, enabled = !model.busy)
+                            RadioButton(selected = model.modifiedOnly && !model.fastInstall, onClick = { model.chooseBackupMode(true) }, enabled = !model.busy)
                             Column {
                                 Text(tr("Hanya file yang dimodifikasi", "Modified files only"))
                                 Text(tr("Lebih hemat penyimpanan permanen; restore melalui rebuild.",
                                     "Less retained storage; restore by rebuilding."), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            RadioButton(selected = model.fastInstall, onClick = model::chooseFastInstall, enabled = !model.busy)
+                            Column {
+                                Text(tr("Fast Install (eksperimental)", "Fast Install (experimental)"))
+                                Text(tr("Replace RPF induk via append; fallback aman untuk paket lain.",
+                                    "Top-level RPF replace by append; safe fallback for other packages."),
+                                    style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -239,10 +276,13 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
             if (model.hasBackup) item {
                 Text(tr("Backup instalasi terakhir tersedia. Restore diperlukan sebelum memasang OIV lain.",
                     "Last installation backup available. Restore it before installing another OIV."))
-                Text(if (model.hasModifiedBackup) tr("Mode: file yang dimodifikasi", "Mode: modified files")
-                    else tr("Mode: arsip penuh", "Mode: full archive"))
+                Text(when {
+                    model.hasFastBackup -> "Mode: Fast Append"
+                    model.hasModifiedBackup -> tr("Mode: file yang dimodifikasi", "Mode: modified files")
+                    else -> tr("Mode: arsip penuh", "Mode: full archive")
+                })
                 OutlinedButton(onClick = {
-                    val mode = if (model.hasModifiedBackup) "modified" else "full"
+                    val mode = if (model.hasFastBackup) "fast" else if (model.hasModifiedBackup) "modified" else "full"
                     exportBackup.launch("OIV-$mode-backup-${System.currentTimeMillis()}.zip")
                 },
                     enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
@@ -255,8 +295,11 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { confirmRestore = true }, enabled = !model.busy,
                     modifier = Modifier.fillMaxWidth()) {
-                    Text(if (model.hasModifiedBackup) tr("Restore file original", "Restore original files")
-                        else tr("Restore RPF original", "Restore original RPF"))
+                    Text(when {
+                        model.hasFastBackup -> "Fast Restore"
+                        model.hasModifiedBackup -> tr("Restore file original", "Restore original files")
+                        else -> tr("Restore RPF original", "Restore original RPF")
+                    })
                 }
             }
             if (model.busy) item {
@@ -273,7 +316,10 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text(tr("Konfirmasi instalasi", "Confirm installation")) },
-        text = { Text(if (model.modifiedOnly) tr(
+        text = { Text(if (model.fastInstall) tr(
+            "Mode cepat menambah data ke akhir RPF dan memperbarui TOC. Hanya replace entry RPF induk yang didukung. Jika tidak kompatibel, installer akan menggunakan rebuild mode file-only. Wajib tutup game dan jangan edit arsip dengan tool lain.",
+            "Fast mode appends data and updates the TOC. Only existing top-level entries are supported. Otherwise the installer uses safe file-only rebuild. Close the game and do not edit the archive with another tool.")
+        else if (model.modifiedOnly) tr(
             "Mode ringan tetap memerlukan ruang sementara untuk RPF penuh dan pengujian restore. Setelah berhasil, hanya file original yang diubah dan daftar penambahan disimpan. Restore mungkin tidak identik secara biner. Tutup game.",
             "File-only mode still needs temporary space for full archives and restore testing. After success, only modified originals and additions metadata remain. Restore may not be byte-identical. Close the game.")
         else tr("RPF asli pada folder terpilih akan diubah setelah semua hasil rebuild dan backup disiapkan. Pastikan game tertutup.",

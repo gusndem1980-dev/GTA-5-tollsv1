@@ -25,9 +25,9 @@ import java.util.zip.ZipFile
 class OivInstaller(private val resolver: ContentResolver, private val home: File) {
     private val journal = File(home, "transaction.json")
     val hasBackup: Boolean get() = journal.isFile
-    val hasModifiedBackup: Boolean get() = runCatching {
-        hasBackup && JSONObject(journal.readText()).optString("mode") == "modified"
-    }.getOrDefault(false)
+    private fun backupMode(): String = if (hasBackup) JSONObject(journal.readText()).optString("mode", "full") else ""
+    val hasModifiedBackup: Boolean get() = runCatching { backupMode() in setOf("modified", "fast") }.getOrDefault(false)
+    val hasFastBackup: Boolean get() = runCatching { backupMode() == "fast" }.getOrDefault(false)
     private data class Target(val path: String, val uri: Uri, val before: File, val after: File,
                               val beforeHash: String, val afterHash: String,
                               val undo: JSONObject? = null, val restoredHash: String? = null)
@@ -185,6 +185,71 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
     fun install(packageFile: File, tree: Uri, onProgress: (String) -> Unit): Int =
         install(packageFile, tree, false, onProgress)
 
+    /**
+     * Fast is opt-in. Fallback is allowed only before a durable fast journal exists;
+     * after touching an archive, recovery must finish or leave the journal intact.
+     */
+    @Synchronized
+    fun installFast(packageFile: File, tree: Uri, onProgress: (String) -> Unit): Int {
+        require(!hasBackup) { "Restore the existing backup before another install." }
+        val pack = OivPackage.read(packageFile)
+        require(pack.actions.isNotEmpty() && pack.unsupported.isEmpty()) { "Package contains unsupported operations" }
+        if (pack.actions.any { it.archives.size != 1 }) {
+            onProgress("Fast unavailable (nested RPF); using safe file-only rebuild")
+            return install(packageFile, tree, true, onProgress)
+        }
+        if (home.exists()) require(home.deleteRecursively()) { "Cannot clean previous staging" }
+        require(home.mkdirs())
+        val stage = File(home, "fast-payloads").apply { require(mkdirs()) }
+        val fast = OivFastAppend(resolver, home)
+        val array = JSONArray()
+        val state = JSONObject().put("title", pack.title).put("mode", "fast")
+            .put("phase", "pending").put("targets", array)
+        try {
+            ZipFile(packageFile).use { zip ->
+                val payloads = pack.actions.withIndex().associate { (index, action) ->
+                    action to File(stage, "payload-$index.bin").also {
+                        OivPackage.extract(zip, action, it)
+                        java.io.RandomAccessFile(it, "rw").use { staged -> staged.fd.sync() }
+                    }
+                }
+                for ((uri, items) in pack.actions.groupBy { targetUri(tree, it.archives.first()) }) {
+                    val path = items.first().archives.first()
+                    onProgress("Fast planning: $path")
+                    array.put(fast.prepare(path, uri, items, payloads, ::selectEntry))
+                }
+            }
+            val rows = (0 until array.length()).map { array.getJSONObject(it) }
+            for (row in rows) fast.preflight(row, "before")
+            val stageDir = android.system.Os.open(stage.absolutePath, android.system.OsConstants.O_RDONLY, 0)
+            try { android.system.Os.fsync(stageDir) } finally { android.system.Os.close(stageDir) }
+            writeJournal(state)
+            for (row in rows) {
+                onProgress("Fast appending: ${row.getString("path")}")
+                fast.apply(row)
+            }
+            for (row in rows) fast.preflight(row, "installed")
+            writeJournal(state.put("phase", "active"))
+            // Only pending transactions need replacement payloads to verify an incomplete tail.
+            stage.deleteRecursively()
+            return pack.actions.size
+        } catch (unsupported: FastUnsupported) {
+            if (hasBackup) throw unsupported
+            require(home.deleteRecursively()) { "Cannot clean fast staging" }
+            onProgress("Fast unavailable (${unsupported.message}); using safe file-only rebuild")
+            return install(packageFile, tree, true, onProgress)
+        } catch (failure: Exception) {
+            if (hasBackup) {
+                try { restore(onProgress) }
+                catch (recovery: Exception) {
+                    failure.addSuppressed(recovery)
+                    throw IllegalStateException("Fast install interrupted; recovery journal retained: ${recovery.message}", failure)
+                }
+            } else home.deleteRecursively()
+            throw failure
+        }
+    }
+
     /** No original writes until every archive is staged, parsed, and backed up. */
     @Synchronized
     fun install(packageFile: File, tree: Uri, modifiedOnly: Boolean, onProgress: (String) -> Unit): Int {
@@ -278,7 +343,8 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         val arr = state.getJSONArray("targets")
         val rows = (0 until arr.length()).map { arr.getJSONObject(it) }
         require(rows.isNotEmpty()) { "No original backups" }
-        val modified = state.optString("mode") == "modified"
+        val mode = state.optString("mode", "full")
+        val modified = mode == "modified" || mode == "fast"
         val entries = mutableListOf<OivBackupExport.Entry>()
         val manifestRows = JSONArray()
         for (row in rows) {
@@ -287,8 +353,22 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
             if (modified) {
                 val plan = row.getJSONObject("undo")
                 OivUndo(home).exportEntries(plan, path, entries)
-                manifestRows.put(JSONObject().put("path", path).put("before", row.getString("before"))
-                    .put("after", row.getString("after")).put("restored", row.getString("restored")).put("undo", plan))
+                val manifestRow = JSONObject().put("path", path).put("undo", plan)
+                if (mode == "fast") {
+                    manifestRow.put("originalLength", row.getLong("originalLength"))
+                        .put("newLength", row.getLong("newLength")).put("metadataHash", row.getString("metadataHash"))
+                        .put("tailHash", row.getString("tailHash"))
+                    val records = JSONArray()
+                    val source = row.getJSONArray("slots")
+                    for (i in 0 until source.length()) {
+                        val record = JSONObject(source.getJSONObject(i).toString())
+                        record.remove("payload")
+                        records.put(record)
+                    }
+                    manifestRow.put("slots", records)
+                } else manifestRow.put("before", row.getString("before"))
+                    .put("after", row.getString("after")).put("restored", row.getString("restored"))
+                manifestRows.put(manifestRow)
             } else {
                 val name = row.getString("backup")
                 require(name.matches(Regex("original-[0-9]+\\.rpf"))) { "Invalid original backup name" }
@@ -298,9 +378,10 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         try {
             val output = resolver.openOutputStream(destination, "wt") ?: error("Cannot create backup ZIP")
             val expected = if (modified) {
-                val manifest = JSONObject().put("format", 1).put("mode", "modified")
-                    .put("targets", manifestRows).toString()
-                OivBackupExport.writeModified(output, entries, manifest) { message -> onProgress(message) }
+                val manifest = JSONObject().put("format", 1).put("mode", mode)
+                    .put("targets", manifestRows)
+                if (mode == "fast") manifest.put("phase", state.getString("phase"))
+                OivBackupExport.writeModified(output, entries, manifest.toString()) { message -> onProgress(message) }
             } else OivBackupExport.write(output, entries) { message -> onProgress(message) }
             onProgress("Verifying exported ZIP (SHA-256)")
             require(digest(destination) == expected) { "Exported ZIP verification failed" }
@@ -370,6 +451,24 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         val arr = state.getJSONArray("targets")
         val rows = (0 until arr.length()).map { arr.getJSONObject(it) }
         require(rows.isNotEmpty()) { "Invalid backup journal" }
+        if (state.optString("mode") == "fast") {
+            val fast = OivFastAppend(resolver, home)
+            var phase = state.getString("phase")
+            require(phase in setOf("pending", "active", "restoring"))
+            for (row in rows) fast.preflight(row, phase)
+            if (phase == "active") {
+                writeJournal(state.put("phase", "restoring"))
+                phase = "restoring"
+            }
+            for (row in rows.asReversed()) {
+                onProgress("Fast restore: ${row.getString("path")}")
+                fast.restore(row, phase)
+            }
+            for (row in rows) fast.preflight(row, "before")
+            require(journal.delete()) { "Restore complete, but could not remove fast journal" }
+            home.deleteRecursively()
+            return
+        }
         if (state.optString("mode") == "modified") {
             restoreModified(rows, onProgress)
             require(journal.delete()) { "Restore complete, but could not remove backup journal" }
