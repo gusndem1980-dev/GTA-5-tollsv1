@@ -221,6 +221,30 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         }
     }
 
+    /** Export an independent ZIP to a newly created SAF document. Never consumes the backup. */
+    @Synchronized
+    fun exportBackup(destination: Uri, onProgress: (String) -> Unit): Int {
+        require(hasBackup) { "No OIV backup to export" }
+        val arr = JSONObject(journal.readText()).getJSONArray("targets")
+        val entries = (0 until arr.length()).map { i ->
+            val row = arr.getJSONObject(i)
+            require(Uri.parse(row.getString("uri")) != destination) { "Choose a new backup ZIP, not a game archive" }
+            val name = row.getString("backup")
+            require(name.matches(Regex("original-[0-9]+\\.rpf"))) { "Invalid original backup name" }
+            OivBackupExport.Entry(row.getString("path"), File(home, name), row.getString("before"))
+        }
+        require(entries.isNotEmpty()) { "No original backups" }
+        try {
+            val output = resolver.openOutputStream(destination, "wt") ?: error("Cannot create backup ZIP")
+            val expected = OivBackupExport.write(output, entries) { message -> onProgress(message) }
+            onProgress("Verifying exported ZIP (SHA-256)")
+            require(digest(destination) == expected) { "Exported ZIP verification failed" }
+            return entries.size
+        } catch (failure: Exception) {
+            throw IllegalStateException("Export failed; delete the incomplete ZIP and retry. Internal backup retained. ${failure.message}", failure)
+        }
+    }
+
     /** Refuse to overwrite later edits. An interrupted install is also recoverable here. */
     @Synchronized
     fun restore(onProgress: (String) -> Unit) {

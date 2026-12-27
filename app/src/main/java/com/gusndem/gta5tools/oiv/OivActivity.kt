@@ -106,6 +106,14 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun exportBackup(uri: Uri) {
+        if (busy || !hasBackup) return
+        runTask {
+            val count = installer.exportBackup(uri, ::progress)
+            "Exported $count original RPF(s). ZIP verified. Internal backup retained."
+        }
+    }
+
     private fun progress(message: String) {
         // State updates occur on Main; actual archive work never runs on Main.
         viewModelScope.launch(Dispatchers.Main) { if (busy) status = message }
@@ -141,6 +149,9 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
     }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
         it?.let(model::selectFolder)
+    }
+    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
+        it?.let(model::exportBackup)
     }
     var confirm by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
@@ -194,6 +205,13 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
             if (model.hasBackup) item {
                 Text(tr("Backup instalasi terakhir tersedia. Restore diperlukan sebelum memasang OIV lain.",
                     "Last installation backup available. Restore it before installing another OIV."))
+                OutlinedButton(onClick = { exportBackup.launch("OIV-original-backup-${System.currentTimeMillis()}.zip") },
+                    enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text(tr("Ekspor backup original (ZIP)", "Export original backup (ZIP)"))
+                }
+                Text(tr("ZIP berisi RPF asli dan checksum; untuk pemulihan manual.",
+                    "ZIP contains original RPFs and checksums for manual recovery."),
+                    style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { confirmRestore = true }, enabled = !model.busy,
                     modifier = Modifier.fillMaxWidth()) { Text(tr("Restore RPF original", "Restore original RPF")) }
             }
