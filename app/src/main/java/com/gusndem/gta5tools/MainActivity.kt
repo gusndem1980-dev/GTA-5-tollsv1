@@ -82,6 +82,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.gusndem.gta5tools.radio.RadioActivity
+import com.gusndem.gta5tools.oiv.OivActivity
 import com.gusndem.gta5tools.ui.theme.RpfEditorTheme
 import com.gusndem.gta5tools.ui.theme.SuccessColor
 import com.gusndem.gta5tools.ui.theme.WarningColor
@@ -150,7 +151,8 @@ class MainActivity : ComponentActivity() {
                     },
                     onOpenRadioStudio = {
                         startActivity(Intent(this, RadioActivity::class.java))
-                    }
+                    },
+                    onOpenOiv = { startActivity(Intent(this, OivActivity::class.java)) }
                 )
             }
         }
@@ -165,7 +167,8 @@ private fun DashboardScreen(
     onToggleLanguage: () -> Unit,
     onOpenRpfEditor: () -> Unit,
     onOpenStandaloneYtd: () -> Unit,
-    onOpenRadioStudio: () -> Unit
+    onOpenRadioStudio: () -> Unit,
+    onOpenOiv: () -> Unit
 ) {
     var revealed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -304,6 +307,20 @@ private fun DashboardScreen(
                             onClick = onOpenRadioStudio
                         )
                     }
+                }
+
+                item {
+                    ToolLaunchCard(
+                        icon = Icons.Outlined.FolderZip,
+                        accentColor = SuccessColor,
+                        title = "OIV Installer",
+                        subtitle = if (isEnglish) "Experimental package installer" else "Installer paket eksperimental",
+                        description = if (isEnglish) "Preview OIV packages, install archive operations and restore verified RPF backups."
+                            else "Preview paket OIV, install operasi arsip dan restore backup RPF terverifikasi.",
+                        badges = listOf("OIV", "RPF7"),
+                        testTag = "open_oiv_installer_card",
+                        onClick = onOpenOiv
+                    )
                 }
 
                 // Footer version + safety reminder

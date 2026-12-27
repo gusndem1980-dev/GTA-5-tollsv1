@@ -30,6 +30,11 @@
             android:exported="false"
             android:label="Radio Studio"
             android:theme="@style/Theme.MyApplication" />
+        <activity
+            android:name="com.gusndem.gta5tools.oiv.OivActivity"
+            android:exported="false"
+            android:label="OIV Installer"
+            android:theme="@style/Theme.MyApplication" />
     </application>
 
 </manifest>

@@ -1,0 +1,224 @@
+package com.gusndem.gta5tools.oiv
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.gusndem.gta5tools.AppPrefs
+import com.gusndem.gta5tools.ui.theme.RpfEditorTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class OivActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val model = ViewModelProvider(this)[OivViewModel::class.java]
+        setContent {
+            RpfEditorTheme(darkTheme = AppPrefs.isDarkTheme(this)) {
+                OivScreen(model, AppPrefs.isEnglish(this)) { finish() }
+            }
+        }
+    }
+}
+
+class OivViewModel(application: Application) : AndroidViewModel(application) {
+    private val resolver = application.contentResolver
+    private val installer = OivInstaller(resolver, File(application.filesDir, "oiv-backup"))
+    private var selected: File? = null
+    var pack by mutableStateOf<OivPackage?>(null)
+        private set
+    var tree by mutableStateOf<Uri?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var status by mutableStateOf("")
+        private set
+    var hasBackup by mutableStateOf(installer.hasBackup)
+        private set
+
+    fun selectPackage(uri: Uri) {
+        if (busy) return
+        pack = null
+        selected?.delete()
+        selected = null
+        runTask {
+            val file = File.createTempFile("oiv-", ".zip", getApplication<Application>().cacheDir)
+            try {
+                val input = resolver.openInputStream(uri) ?: error("Cannot open package")
+                input.use { src -> file.outputStream().use { OivPackage.copyBounded(src, it, OivPackage.MAX_PAYLOAD) } }
+                val parsed = OivPackage.read(file)
+                withContext(Dispatchers.Main) {
+                    selected = file
+                    pack = parsed
+                }
+                "${parsed.actions.size} archive operation(s), ${parsed.unsupported.size} unsupported"
+            } catch (e: Exception) {
+                file.delete()
+                throw e
+            }
+        }
+    }
+
+    fun selectFolder(uri: Uri) {
+        if (busy) return
+        try {
+            resolver.takePersistableUriPermission(uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            tree = uri
+            status = ""
+        } catch (e: Exception) {
+            status = "Cannot persist folder access: ${e.message}"
+        }
+    }
+
+    fun install() {
+        val file = selected ?: return
+        val folder = tree ?: return
+        if (busy || hasBackup || pack?.unsupported?.isNotEmpty() != false) return
+        runTask {
+            val count = installer.install(file, folder, ::progress)
+            "Installed $count operation(s). Original backup retained."
+        }
+    }
+
+    fun restore() {
+        if (busy || !hasBackup) return
+        runTask {
+            installer.restore(::progress)
+            "Original RPF archives restored and verified."
+        }
+    }
+
+    private fun progress(message: String) {
+        // State updates occur on Main; actual archive work never runs on Main.
+        viewModelScope.launch(Dispatchers.Main) { if (busy) status = message }
+    }
+
+    private fun runTask(job: suspend () -> String) {
+        if (busy) return
+        busy = true
+        status = ""
+        viewModelScope.launch {
+            try {
+                status = withContext(Dispatchers.IO) { job() }
+            } catch (e: Exception) {
+                status = "Error: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                hasBackup = installer.hasBackup
+                busy = false
+            }
+        }
+    }
+
+    override fun onCleared() {
+        if (!busy) selected?.delete()
+        super.onCleared()
+    }
+}
+
+@Composable
+private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
+    fun tr(id: String, en: String) = if (english) en else id
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        it?.let(model::selectPackage)
+    }
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        it?.let(model::selectFolder)
+    }
+    var confirm by remember { mutableStateOf(false) }
+    var confirmRestore by remember { mutableStateOf(false) }
+    val pack = model.pack
+
+    BackHandler(enabled = model.busy) { }
+    Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(vertical = 16.dp)
+        ) {
+            item {
+                TextButton(onClick = back, enabled = !model.busy) { Text(tr("Kembali", "Back")) }
+                Text("OIV Installer", style = MaterialTheme.typography.headlineMedium)
+                Text(tr("Eksperimental • RPF7 OPEN/NONE • Backup otomatis",
+                        "Experimental • RPF7 OPEN/NONE • Automatic backup"))
+            }
+            item {
+                Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !model.busy,
+                    modifier = Modifier.fillMaxWidth()) { Text(tr("Pilih paket OIV", "Choose OIV package")) }
+                OutlinedButton(onClick = { folder.launch(null) }, enabled = !model.busy,
+                    modifier = Modifier.fillMaxWidth()) { Text(tr("Pilih folder game (root)", "Choose game root folder")) }
+                Text(model.tree?.lastPathSegment ?: tr("Folder game belum dipilih", "No game folder selected"))
+            }
+            if (pack != null) {
+                item {
+                    Text(pack.title, style = MaterialTheme.typography.titleLarge)
+                    Text(tr("${pack.actions.size} operasi arsip • ${pack.unsupported.size} tidak didukung",
+                            "${pack.actions.size} archive operations • ${pack.unsupported.size} unsupported"))
+                    Text(tr("Preview tujuan paket, bukan hasil validasi folder game.",
+                            "Package destination preview; game paths are validated during staging."))
+                }
+                items(pack.actions) { action ->
+                    Text(if (action.add) "ADD / REPLACE" else "REPLACE", style = MaterialTheme.typography.labelSmall)
+                    Text(action.destination(), style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
+                }
+                items(pack.unsupported) { unsupported ->
+                    Text(unsupported, color = MaterialTheme.colorScheme.error)
+                }
+                item {
+                    Button(onClick = { confirm = true },
+                        enabled = !model.busy && !model.hasBackup && model.tree != null &&
+                                pack.actions.isNotEmpty() && pack.unsupported.isEmpty(),
+                        modifier = Modifier.fillMaxWidth()) { Text(tr("Install dengan backup", "Install with backup")) }
+                    if (pack.unsupported.isNotEmpty()) Text(tr("Instalasi diblokir agar paket tidak terpasang sebagian.",
+                        "Installation blocked to avoid a partial package."), color = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (model.hasBackup) item {
+                Text(tr("Backup instalasi terakhir tersedia. Restore diperlukan sebelum memasang OIV lain.",
+                    "Last installation backup available. Restore it before installing another OIV."))
+                OutlinedButton(onClick = { confirmRestore = true }, enabled = !model.busy,
+                    modifier = Modifier.fillMaxWidth()) { Text(tr("Restore RPF original", "Restore original RPF")) }
+            }
+            if (model.busy) item {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(tr("Jangan tutup aplikasi atau jalankan game.", "Do not close the app or launch the game."))
+            }
+            if (model.status.isNotEmpty()) item { Text(model.status) }
+            item {
+                Text(tr("Tutup game saat instalasi/restore. Butuh ruang untuk backup dan hasil rebuild. Tekstur PC tidak dikonversi otomatis; gunakan aset kompatibel Android.",
+                    "Close the game during install/restore. Backup and rebuild need free storage. PC textures are not converted automatically; use Android-compatible assets."),
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+        title = { Text(tr("Konfirmasi instalasi", "Confirm installation")) },
+        text = { Text(tr("RPF asli pada folder terpilih akan diubah setelah semua hasil rebuild dan backup disiapkan. Pastikan game tertutup.",
+                         "Original archives in the selected folder will be changed only after all rebuilds and backups are staged. Ensure the game is closed.")) },
+        confirmButton = { TextButton(onClick = { confirm = false; model.install() }) { Text("Install") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr("Batal", "Cancel")) } })
+    if (confirmRestore) AlertDialog(onDismissRequest = { confirmRestore = false },
+        title = { Text(tr("Restore backup?", "Restore backup?")) },
+        text = { Text(tr("Perubahan setelah instalasi akan diperiksa; arsip yang berbeda tidak ditimpa. Tutup game terlebih dahulu.",
+                         "Later changes are checked; modified archives will not be overwritten. Close the game first.")) },
+        confirmButton = { TextButton(onClick = { confirmRestore = false; model.restore() }) { Text("Restore") } },
+        dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text(tr("Batal", "Cancel")) } })
+}
