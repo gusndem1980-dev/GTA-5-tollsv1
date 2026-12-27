@@ -177,8 +177,8 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
             out.fd.sync()
         }
         android.system.Os.rename(tmp.absolutePath, journal.absolutePath)
-        val dir = android.system.Os.open(home.absolutePath,
-            android.system.OsConstants.O_RDONLY or android.system.OsConstants.O_DIRECTORY, 0)
+        // Open the app-private directory read-only; Android's public SDK does not expose O_DIRECTORY.
+        val dir = android.system.Os.open(home.absolutePath, android.system.OsConstants.O_RDONLY, 0)
         try { android.system.Os.fsync(dir) } finally { android.system.Os.close(dir) }
     }
 
