@@ -59,6 +59,8 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var hasFastBackup by mutableStateOf(installer.hasFastBackup)
         private set
+    var hasNestedFastBackup by mutableStateOf(installer.hasNestedFastBackup)
+        private set
     var fastInstall by mutableStateOf(false)
         private set
 
@@ -124,6 +126,7 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
             val seconds = (android.os.SystemClock.elapsedRealtime() - start) / 1000.0
             val duration = String.format(java.util.Locale.US, "%.2f s", seconds)
             when {
+                installer.hasNestedFastBackup -> "Fast nested install: $count operation(s) in $duration. Parent RPF not rebuilt."
                 installer.hasFastBackup -> "Fast install: $count operation(s) in $duration. Original files backed up."
                 fast -> "Safe rebuild fallback: $count operation(s) in $duration. Modified-files backup retained."
                 mode -> "Installed $count operation(s) in $duration. Modified-files backup retained."
@@ -174,6 +177,7 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
                 hasBackup = installer.hasBackup
                 hasModifiedBackup = installer.hasModifiedBackup
                 hasFastBackup = installer.hasFastBackup
+                hasNestedFastBackup = installer.hasNestedFastBackup
                 busy = false
             }
         }
@@ -259,8 +263,8 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                             RadioButton(selected = model.fastInstall, onClick = model::chooseFastInstall, enabled = !model.busy)
                             Column {
                                 Text(tr("Fast Install (eksperimental)", "Fast Install (experimental)"))
-                                Text(tr("Replace RPF induk via append; fallback aman untuk paket lain.",
-                                    "Top-level RPF replace by append; safe fallback for other packages."),
+                                Text(tr("Append langsung atau rebuild nested saja. Fallback aman bila tidak kompatibel.",
+                                    "Direct append or nested-only rebuild. Safe fallback if incompatible."),
                                     style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -277,6 +281,7 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                 Text(tr("Backup instalasi terakhir tersedia. Restore diperlukan sebelum memasang OIV lain.",
                     "Last installation backup available. Restore it before installing another OIV."))
                 Text(when {
+                    model.hasNestedFastBackup -> "Mode: Fast Nested"
                     model.hasFastBackup -> "Mode: Fast Append"
                     model.hasModifiedBackup -> tr("Mode: file yang dimodifikasi", "Mode: modified files")
                     else -> tr("Mode: arsip penuh", "Mode: full archive")
@@ -317,8 +322,8 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text(tr("Konfirmasi instalasi", "Confirm installation")) },
         text = { Text(if (model.fastInstall) tr(
-            "Mode cepat menambah data ke akhir RPF dan memperbarui TOC. Hanya replace entry RPF induk yang didukung. Jika tidak kompatibel, installer akan menggunakan rebuild mode file-only. Wajib tutup game dan jangan edit arsip dengan tool lain.",
-            "Fast mode appends data and updates the TOC. Only existing top-level entries are supported. Otherwise the installer uses safe file-only rebuild. Close the game and do not edit the archive with another tool.")
+            "Mode cepat menambah data ke akhir RPF induk. Untuk target nested, hanya nested RPF yang direbuild. RPF induk dapat membesar sebesar hasil nested. Jika tidak kompatibel, gunakan rebuild file-only otomatis. Tutup game dan jangan edit arsip dengan tool lain.",
+            "Fast mode appends data to the parent RPF. For nested targets, only affected nested archives are rebuilt; the parent can grow by the rebuilt child size. Incompatible packages use automatic file-only rebuild. Close the game and do not edit the archive with another tool.")
         else if (model.modifiedOnly) tr(
             "Mode ringan tetap memerlukan ruang sementara untuk RPF penuh dan pengujian restore. Setelah berhasil, hanya file original yang diubah dan daftar penambahan disimpan. Restore mungkin tidak identik secara biner. Tutup game.",
             "File-only mode still needs temporary space for full archives and restore testing. After success, only modified originals and additions metadata remain. Restore may not be byte-identical. Close the game.")

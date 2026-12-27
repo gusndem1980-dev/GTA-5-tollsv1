@@ -28,6 +28,15 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
     private fun backupMode(): String = if (hasBackup) JSONObject(journal.readText()).optString("mode", "full") else ""
     val hasModifiedBackup: Boolean get() = runCatching { backupMode() in setOf("modified", "fast") }.getOrDefault(false)
     val hasFastBackup: Boolean get() = runCatching { backupMode() == "fast" }.getOrDefault(false)
+    val hasNestedFastBackup: Boolean get() = runCatching {
+        if (!hasFastBackup) false else {
+            val targets = JSONObject(journal.readText()).getJSONArray("targets")
+            (0 until targets.length()).any { i ->
+                val slots = targets.getJSONObject(i).getJSONArray("slots")
+                (0 until slots.length()).any { j -> slots.getJSONObject(j).optBoolean("nested", false) }
+            }
+        }
+    }.getOrDefault(false)
     private data class Target(val path: String, val uri: Uri, val before: File, val after: File,
                               val beforeHash: String, val afterHash: String,
                               val undo: JSONObject? = null, val restoredHash: String? = null)
@@ -94,7 +103,7 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         require(dst.length() >= 16 && digest(dst) == digest(uri)) { "Original backup verification failed" }
     }
 
-    private fun rebuild(source: File, output: File, actions: List<OivPackage.Action>, level: Int,
+    internal fun rebuild(source: File, output: File, actions: List<OivPackage.Action>, level: Int,
                         payloads: Map<OivPackage.Action, File>, work: File,
                         undoEngine: OivUndo? = null, undoPlan: JSONObject? = null) {
         ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { src ->
@@ -194,10 +203,6 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         require(!hasBackup) { "Restore the existing backup before another install." }
         val pack = OivPackage.read(packageFile)
         require(pack.actions.isNotEmpty() && pack.unsupported.isEmpty()) { "Package contains unsupported operations" }
-        if (pack.actions.any { it.archives.size != 1 }) {
-            onProgress("Fast unavailable (nested RPF); using safe file-only rebuild")
-            return install(packageFile, tree, true, onProgress)
-        }
         if (home.exists()) require(home.deleteRecursively()) { "Cannot clean previous staging" }
         require(home.mkdirs())
         val stage = File(home, "fast-payloads").apply { require(mkdirs()) }
@@ -216,7 +221,12 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
                 for ((uri, items) in pack.actions.groupBy { targetUri(tree, it.archives.first()) }) {
                     val path = items.first().archives.first()
                     onProgress("Fast planning: $path")
-                    array.put(fast.prepare(path, uri, items, payloads, ::selectEntry))
+                    array.put(fast.prepare(path, uri, items, payloads,
+                        nestedRebuild = { inner, result, actions, work, undo, plan ->
+                            onProgress("Rebuilding nested RPF: ${actions.first().archives[1]}")
+                            rebuild(inner, result, actions, 1, payloads, work, undo, plan)
+                        },
+                        select = ::selectEntry))
                 }
             }
             val rows = (0 until array.length()).map { array.getJSONObject(it) }

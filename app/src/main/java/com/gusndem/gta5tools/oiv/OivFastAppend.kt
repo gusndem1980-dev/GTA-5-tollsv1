@@ -13,6 +13,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -20,13 +22,14 @@ import java.security.MessageDigest
 internal class FastUnsupported(message: String) : IllegalArgumentException(message)
 
 /**
- * V1: existing, unencrypted top-level entries only. Append new data, never overwrite old
- * payloads. Journal original and replacement TOC records before any archive mutation.
+ * Append new data, never overwrite old payloads. Existing top-level entries are patched
+ * directly; affected nested archives are rebuilt privately and appended copy-on-write. Journal original and replacement TOC records before any archive mutation.
  * Does not hash or copy unrelated archive payloads (the reason this path is fast).
  */
 internal class OivFastAppend(private val resolver: ContentResolver, private val home: File) {
     private val undo = OivUndo(home)
     private val stage get() = File(home, "fast-payloads")
+    private var nestedIndex = 0
     private fun rows(a: JSONArray) = (0 until a.length()).map { a.getJSONObject(it) }
     private fun slots(row: JSONObject) = rows(row.getJSONArray("slots")).sortedBy { it.getLong("slot") }
     private fun requireFast(ok: Boolean, reason: String) { if (!ok) throw FastUnsupported(reason) }
@@ -88,7 +91,7 @@ internal class OivFastAppend(private val resolver: ContentResolver, private val 
     }
     private fun payload(row: JSONObject): File {
         val name = row.getString("payload")
-        require(name.matches(Regex("payload-[0-9]+\\.bin"))) { "Invalid fast payload filename" }
+        require(name.matches(Regex("payload-(nested-)?[0-9]+\\.bin"))) { "Invalid fast payload filename" }
         return File(stage, name)
     }
 
@@ -135,23 +138,21 @@ internal class OivFastAppend(private val resolver: ContentResolver, private val 
 
     /** Prepare one target. Only writes backups/staged payloads to private storage. */
     fun prepare(path: String, uri: Uri, actions: List<OivPackage.Action>,
-                payloads: Map<OivPackage.Action, File>, select: (List<Rpf7Entry>, String) -> Rpf7Entry?): JSONObject {
+                payloads: Map<OivPackage.Action, File>,
+                nestedRebuild: ((File, File, List<OivPackage.Action>, File, OivUndo, JSONObject) -> Unit)? = null,
+                select: (List<Rpf7Entry>, String) -> Rpf7Entry?): JSONObject {
         open(uri).use { pfd ->
             val originalLength = length(pfd)
             requireFast(originalLength in 16L..OivFastLayout.MAX_END, "Archive exceeds fast append limits")
             Os.lseek(pfd.fileDescriptor, 0, OsConstants.SEEK_SET)
             val archive = Rpf7Archive.parse(pfd, originalLength)
+            val metadataLength = 16L + archive.entryCount * 16 + archive.nameTableLength
+            val initialMetadataHash = hashRange(pfd, 0, metadataLength)
             val plan = undo.node()
             val records = JSONArray()
             val used = mutableSetOf<Int>()
             var cursor = originalLength
-            for (action in actions) {
-                requireFast(action.archives.size == 1, "Nested RPF needs rebuild")
-                val entry = select(archive.entries, action.target) ?: throw FastUnsupported("New file needs rebuild")
-                requireFast(entry.kind != RpfEntryKind.DIRECTORY && !entry.encrypted && entry.index > 0 &&
-                    !entry.displayPath.endsWith(".rpf", true), "Unsupported fast target")
-                require(used.add(entry.index)) { "Duplicate fast destination: ${entry.displayPath}" }
-                val file = payloads.getValue(action)
+            fun appendRecord(entry: Rpf7Entry, file: File, oldHash: String, nested: Boolean) {
                 val flags = replacementFlags(file, entry)
                 val start = OivFastLayout.align(cursor, Rpf7Writer.preservedAlignment(entry.dataOffset))
                 requireFast(start <= OivFastLayout.MAX_END && file.length() <= OivFastLayout.MAX_END - start,
@@ -161,25 +162,81 @@ internal class OivFastAppend(private val resolver: ContentResolver, private val 
                 val slot = 16L + entry.index.toLong() * 16
                 val oldSize = if (entry.kind == RpfEntryKind.BINARY && entry.storedSize == 0L)
                     entry.uncompressedSize else entry.storedSize
-                undo.capture(plan, pfd, entry, originalLength)
                 records.put(JSONObject().put("path", entry.displayPath).put("slot", slot)
                     .put("old", hex(read(pfd, slot, 16)))
                     .put("new", hex(OivFastLayout.slot(entry.nameOffset, start, file.length(), flags)))
                     .put("oldOffset", entry.dataOffset).put("oldSize", oldSize)
-                    .put("oldHash", hashRange(pfd, entry.dataOffset, oldSize))
+                    .put("oldHash", oldHash).put("nested", nested)
                     .put("offset", start).put("size", file.length()).put("payload", file.name)
                     .put("sha256", hashFile(file)))
                 cursor = end
             }
+
+            // V1 unchanged: append only the direct replacement payload.
+            for (action in actions.filter { it.archives.size == 1 }) {
+                val entry = select(archive.entries, action.target) ?: throw FastUnsupported("New top-level file needs rebuild")
+                requireFast(entry.kind != RpfEntryKind.DIRECTORY && !entry.encrypted && entry.index > 0 &&
+                    !entry.displayPath.endsWith(".rpf", true), "Unsupported fast target")
+                require(used.add(entry.index)) { "Duplicate fast destination: ${entry.displayPath}" }
+                val oldSize = if (entry.kind == RpfEntryKind.BINARY && entry.storedSize == 0L)
+                    entry.uncompressedSize else entry.storedSize
+                val oldHash = hashRange(pfd, entry.dataOffset, oldSize)
+                undo.capture(plan, pfd, entry, originalLength)
+                appendRecord(entry, payloads.getValue(action), oldHash, false)
+            }
+
+            // V2: distinct first-level nested archives are rebuilt once from inside out.
+            // The original nested payload stays in the parent, so restoring the parent
+            // TOC and original length also restores every nested entry exactly.
+            val nestedGroups = actions.filter { it.archives.size > 1 }.groupBy { action ->
+                select(archive.entries, action.archives[1]) ?: throw FastUnsupported("Nested RPF not found")
+            }
+            for ((entry, items) in nestedGroups) {
+                val builder = nestedRebuild ?: throw FastUnsupported("Nested builder unavailable")
+                requireFast(entry.kind == RpfEntryKind.BINARY && !entry.encrypted &&
+                    entry.index > 0 && entry.displayPath.endsWith(".rpf", true), "Unsupported nested archive")
+                require(used.add(entry.index)) { "Conflicting nested target: ${entry.displayPath}" }
+                val oldSize = if (entry.storedSize == 0L) entry.uncompressedSize else entry.storedSize
+                requireFast(oldSize > 0 && entry.uncompressedSize in 16L..OivFastLayout.MAX_END,
+                    "Nested archive size outside fast limits")
+                // The full rebuilt child must fit the parent. Final size is checked after rebuild.
+                val oldHash = hashRange(pfd, entry.dataOffset, oldSize)
+                val work = File(home, "fast-nested-work-${nestedIndex}").apply { require(mkdirs()) }
+                val inner = File(work, "source.rpf")
+                val result = File(stage, "payload-nested-${nestedIndex++}.bin")
+                try {
+                    FileOutputStream(inner).use { out ->
+                        Rpf7Archive.extractEntry(pfd, entry, out, originalLength)
+                    }
+                    require(inner.length() == entry.uncompressedSize) { "Nested source size mismatch" }
+                    val childPlan = undo.child(plan, entry.displayPath)
+                    builder(inner, result, items, work, undo, childPlan)
+                    // Do not depend on the callback to ensure it returned a valid RPF.
+                    ParcelFileDescriptor.open(result, ParcelFileDescriptor.MODE_READ_ONLY).use { built ->
+                        Rpf7Archive.parse(built, result.length())
+                    }
+                    RandomAccessFile(result, "rw").use { it.fd.sync() }
+                    appendRecord(entry, result, oldHash, true)
+                } finally {
+                    work.deleteRecursively()
+                }
+            }
             require(records.length() > 0)
             val row = JSONObject().put("path", path).put("uri", uri.toString())
                 .put("originalLength", originalLength).put("newLength", cursor)
-                .put("metadataLength", 16L + archive.entryCount * 16 + archive.nameTableLength)
+                .put("metadataLength", metadataLength)
                 .put("slots", records).put("undo", plan)
-            row.put("metadataHash", metadataHash(pfd, row))
+            // Detect metadata changes during potentially lengthy nested staging.
+            require(metadataHash(pfd, row) == initialMetadataHash && length(pfd) == originalLength) {
+                "RPF changed during fast planning"
+            }
+            row.put("metadataHash", initialMetadataHash)
             row.put("tailHash", expectedTailHash(row))
             val exports = mutableListOf<OivBackupExport.Entry>()
             undo.exportEntries(plan, path, exports)
+            require(exports.map { it.path.lowercase(java.util.Locale.ROOT) }.toSet().size == exports.size) {
+                "Ambiguous backup export paths"
+            }
             return row
         }
     }
