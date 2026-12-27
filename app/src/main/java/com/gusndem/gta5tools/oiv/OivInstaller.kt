@@ -25,8 +25,12 @@ import java.util.zip.ZipFile
 class OivInstaller(private val resolver: ContentResolver, private val home: File) {
     private val journal = File(home, "transaction.json")
     val hasBackup: Boolean get() = journal.isFile
+    val hasModifiedBackup: Boolean get() = runCatching {
+        hasBackup && JSONObject(journal.readText()).optString("mode") == "modified"
+    }.getOrDefault(false)
     private data class Target(val path: String, val uri: Uri, val before: File, val after: File,
-                              val beforeHash: String, val afterHash: String)
+                              val beforeHash: String, val afterHash: String,
+                              val undo: JSONObject? = null, val restoredHash: String? = null)
 
     private fun key(s: String) = s.lowercase(Locale.ROOT)
     private fun androidPath(s: String) = s.split('/').joinToString("/") {
@@ -91,7 +95,8 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
     }
 
     private fun rebuild(source: File, output: File, actions: List<OivPackage.Action>, level: Int,
-                        payloads: Map<OivPackage.Action, File>, work: File) {
+                        payloads: Map<OivPackage.Action, File>, work: File,
+                        undoEngine: OivUndo? = null, undoPlan: JSONObject? = null) {
         ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { src ->
             val archive = Rpf7Archive.parse(src, source.length())
             val replacements = linkedMapOf<String, File>()
@@ -119,6 +124,7 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
                     require((existing.kind == RpfEntryKind.RESOURCE) == SafeUriWriter.verifyRsc7FileHeader(file)) {
                         "Resource/binary type mismatch: $path"
                     }
+                    if (undoPlan != null) undoEngine!!.capture(undoPlan, src, existing, source.length())
                     replacements[path] = file
                 } else {
                     require(action.add) { "Replace target not found: ${action.destination()}" }
@@ -142,7 +148,8 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
                 val inner = File.createTempFile("inner-", ".rpf", work)
                 val result = File.createTempFile("rebuilt-", ".rpf", work)
                 FileOutputStream(inner).use { Rpf7Archive.extractEntry(src, entry, it, source.length()) }
-                rebuild(inner, result, items, level + 1, payloads, work)
+                val childPlan = undoPlan?.let { undoEngine!!.child(it, entry.displayPath) }
+                rebuild(inner, result, items, level + 1, payloads, work, undoEngine, childPlan)
                 replacements[entry.displayPath] = result
                 inner.delete()
             }
@@ -152,6 +159,7 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
             }
             ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_READ_ONLY).use { dst ->
                 val checked = Rpf7Archive.parse(dst, output.length())
+                if (undoPlan != null) undoEngine!!.added(undoPlan, archive, checked, additions.keys)
                 for (path in replacements.keys + additions.keys) {
                     require(checked.entries.any { it.displayPath == path && it.kind != RpfEntryKind.DIRECTORY }) {
                         "Rebuild missing entry: $path"
@@ -161,9 +169,25 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         }
     }
 
+    /** Atomic journal switch; pending lightweight installs retain a full rollback. */
+    private fun writeJournal(state: JSONObject) {
+        val tmp = File(home, "transaction.tmp")
+        FileOutputStream(tmp).use { out ->
+            out.write(state.toString().toByteArray(Charsets.UTF_8))
+            out.fd.sync()
+        }
+        android.system.Os.rename(tmp.absolutePath, journal.absolutePath)
+        val dir = android.system.Os.open(home.absolutePath,
+            android.system.OsConstants.O_RDONLY or android.system.OsConstants.O_DIRECTORY, 0)
+        try { android.system.Os.fsync(dir) } finally { android.system.Os.close(dir) }
+    }
+
+    fun install(packageFile: File, tree: Uri, onProgress: (String) -> Unit): Int =
+        install(packageFile, tree, false, onProgress)
+
     /** No original writes until every archive is staged, parsed, and backed up. */
     @Synchronized
-    fun install(packageFile: File, tree: Uri, onProgress: (String) -> Unit): Int {
+    fun install(packageFile: File, tree: Uri, modifiedOnly: Boolean, onProgress: (String) -> Unit): Int {
         require(!hasBackup) { "Restore the existing backup before another install." }
         val pack = OivPackage.read(packageFile)
         require(pack.actions.isNotEmpty() && pack.unsupported.isEmpty()) { "Package contains unsupported operations" }
@@ -172,6 +196,7 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         require(home.mkdirs()) { "Cannot create backup folder" }
         val work = File(home, "working").apply { mkdirs() }
         val targets = mutableListOf<Target>()
+        val undoEngine = if (modifiedOnly) OivUndo(home) else null
         try {
             ZipFile(packageFile).use { zip ->
                 val payloads = pack.actions.associateWith { action ->
@@ -185,8 +210,24 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
                     val before = File(home, "original-$index.rpf")
                     val after = File(home, "installed-$index.rpf")
                     copyOriginal(uri, before)
-                    rebuild(before, after, items, 0, payloads, work)
-                    targets.add(Target(path, uri, before, after, digest(before), digest(after)))
+                    val undoPlan = undoEngine?.node()
+                    rebuild(before, after, items, 0, payloads, work, undoEngine, undoPlan)
+                    // Prove the inverse against the actual staged installation before any game write.
+                    val restoredHash = if (undoPlan != null) {
+                        onProgress("Testing file-only restore: $path")
+                        val probe = File.createTempFile("undo-probe-", ".rpf", work)
+                        try {
+                            val exportEntries = mutableListOf<OivBackupExport.Entry>()
+                            val engine = requireNotNull(undoEngine)
+                            engine.exportEntries(undoPlan, path, exportEntries)
+                            require(exportEntries.map { key(it.path) }.toSet().size == exportEntries.size) {
+                                "Ambiguous exported backup paths"
+                            }
+                            engine.rebuild(after, probe, undoPlan, work)
+                            digest(probe)
+                        } finally { probe.delete() }
+                    } else null
+                    targets.add(Target(path, uri, before, after, digest(before), digest(after), undoPlan, restoredHash))
                 }
             }
             // Recheck all original hashes before journaling and before each write.
@@ -195,16 +236,24 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
             for (t in targets) array.put(JSONObject()
                 .put("path", t.path).put("uri", t.uri.toString()).put("backup", t.before.name)
                 .put("before", t.beforeHash).put("after", t.afterHash))
-            val tmp = File(home, "transaction.tmp")
-            FileOutputStream(tmp).use { out ->
-                out.write(JSONObject().put("title", pack.title).put("targets", array).toString().toByteArray(Charsets.UTF_8))
-                out.fd.sync()
-            }
-            require(tmp.renameTo(journal)) { "Cannot commit backup journal" }
+            val state = JSONObject().put("title", pack.title).put("mode", "full").put("targets", array)
+            // Pending installs always use full-archive recovery, including after a process restart.
+            writeJournal(state)
             for (t in targets) {
                 require(digest(t.uri) == t.beforeHash) { "Target changed: ${t.path}" }
                 onProgress("Installing ${t.path}")
                 SafeUriWriter.writeFileInPlaceVerified(resolver, t.uri, t.after)
+            }
+            if (modifiedOnly) {
+                for (t in targets) require(digest(t.uri) == t.afterHash) { "Target changed after install: ${t.path}" }
+                // Publish the tested inverse atomically before deleting ANY full original backup.
+                for (i in targets.indices) {
+                    val target = targets[i]
+                    array.getJSONObject(i).put("undo", requireNotNull(target.undo))
+                        .put("restored", requireNotNull(target.restoredHash))
+                }
+                writeJournal(state.put("mode", "modified"))
+                targets.forEach { it.before.delete() }
             }
             targets.forEach { it.after.delete() }
             return pack.actions.size
@@ -225,18 +274,34 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
     @Synchronized
     fun exportBackup(destination: Uri, onProgress: (String) -> Unit): Int {
         require(hasBackup) { "No OIV backup to export" }
-        val arr = JSONObject(journal.readText()).getJSONArray("targets")
-        val entries = (0 until arr.length()).map { i ->
-            val row = arr.getJSONObject(i)
+        val state = JSONObject(journal.readText())
+        val arr = state.getJSONArray("targets")
+        val rows = (0 until arr.length()).map { arr.getJSONObject(it) }
+        require(rows.isNotEmpty()) { "No original backups" }
+        val modified = state.optString("mode") == "modified"
+        val entries = mutableListOf<OivBackupExport.Entry>()
+        val manifestRows = JSONArray()
+        for (row in rows) {
             require(Uri.parse(row.getString("uri")) != destination) { "Choose a new backup ZIP, not a game archive" }
-            val name = row.getString("backup")
-            require(name.matches(Regex("original-[0-9]+\\.rpf"))) { "Invalid original backup name" }
-            OivBackupExport.Entry(row.getString("path"), File(home, name), row.getString("before"))
+            val path = row.getString("path")
+            if (modified) {
+                val plan = row.getJSONObject("undo")
+                OivUndo(home).exportEntries(plan, path, entries)
+                manifestRows.put(JSONObject().put("path", path).put("before", row.getString("before"))
+                    .put("after", row.getString("after")).put("restored", row.getString("restored")).put("undo", plan))
+            } else {
+                val name = row.getString("backup")
+                require(name.matches(Regex("original-[0-9]+\\.rpf"))) { "Invalid original backup name" }
+                entries.add(OivBackupExport.Entry(path, File(home, name), row.getString("before")))
+            }
         }
-        require(entries.isNotEmpty()) { "No original backups" }
         try {
             val output = resolver.openOutputStream(destination, "wt") ?: error("Cannot create backup ZIP")
-            val expected = OivBackupExport.write(output, entries) { message -> onProgress(message) }
+            val expected = if (modified) {
+                val manifest = JSONObject().put("format", 1).put("mode", "modified")
+                    .put("targets", manifestRows).toString()
+                OivBackupExport.writeModified(output, entries, manifest) { message -> onProgress(message) }
+            } else OivBackupExport.write(output, entries) { message -> onProgress(message) }
             onProgress("Verifying exported ZIP (SHA-256)")
             require(digest(destination) == expected) { "Exported ZIP verification failed" }
             return entries.size
@@ -245,12 +310,72 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         }
     }
 
+    /**
+     * Restore only from the exact known installed state. All inverse outputs must match
+     * their pre-install test hashes before ANY target is written. Retries accept already
+     * restored archives as well as untouched originals.
+     */
+    private fun restoreModified(rows: List<JSONObject>, onProgress: (String) -> Unit) {
+        val work = File(home, "restore-working").apply { mkdirs() }
+        val undo = OivUndo(home)
+        val staged = mutableListOf<Triple<JSONObject, Uri, File>>()
+        try {
+            for ((index, row) in rows.withIndex()) {
+                val uri = Uri.parse(row.getString("uri"))
+                val current = digest(uri)
+                val before = row.getString("before")
+                val restored = row.getString("restored")
+                if (current == before || current == restored) continue
+                require(current == row.getString("after")) {
+                    "Target changed by another tool: ${row.getString("path")}. Backup retained."
+                }
+                onProgress("Preparing file-only restore: ${row.getString("path")}")
+                val source = File.createTempFile("undo-source-", ".rpf", work)
+                // Keep the writer's emergency recovery files OUTSIDE the disposable work directory.
+                val output = File(home, "restore-output-$index.rpf")
+                try {
+                    copyOriginal(uri, source)
+                    require(digest(source) == row.getString("after")) { "Target changed during restore staging" }
+                    undo.rebuild(source, output, row.getJSONObject("undo"), work)
+                    require(digest(output) == restored) { "Inverse does not match the tested restore result" }
+                    staged.add(Triple(row, uri, output))
+                } finally { source.delete() }
+            }
+            // Check skipped and staged targets together before the first write.
+            for (row in rows) {
+                val current = digest(Uri.parse(row.getString("uri")))
+                require(current == row.getString("before") || current == row.getString("after") ||
+                    current == row.getString("restored")) { "Target changed during restore staging" }
+            }
+            for ((row, uri, output) in staged.asReversed()) {
+                require(digest(uri) == row.getString("after")) { "Target changed during restore" }
+                onProgress("Restoring modified entries: ${row.getString("path")}")
+                SafeUriWriter.writeFileInPlaceVerified(resolver, uri, output)
+                require(digest(uri) == row.getString("restored")) { "Restore verify failed" }
+            }
+            for (row in rows) {
+                val current = digest(Uri.parse(row.getString("uri")))
+                require(current == row.getString("before") || current == row.getString("restored")) {
+                    "Target changed before restore completed; backup retained"
+                }
+            }
+        } finally { work.deleteRecursively() }
+    }
+
     /** Refuse to overwrite later edits. An interrupted install is also recoverable here. */
     @Synchronized
     fun restore(onProgress: (String) -> Unit) {
         require(hasBackup) { "No OIV backup to restore" }
-        val arr = JSONObject(journal.readText()).getJSONArray("targets")
+        val state = JSONObject(journal.readText())
+        val arr = state.getJSONArray("targets")
         val rows = (0 until arr.length()).map { arr.getJSONObject(it) }
+        require(rows.isNotEmpty()) { "Invalid backup journal" }
+        if (state.optString("mode") == "modified") {
+            restoreModified(rows, onProgress)
+            require(journal.delete()) { "Restore complete, but could not remove backup journal" }
+            home.deleteRecursively()
+            return
+        }
         for (row in rows) {
             val file = File(home, row.getString("backup"))
             require(file.isFile && digest(file) == row.getString("before")) { "Backup verification failed" }

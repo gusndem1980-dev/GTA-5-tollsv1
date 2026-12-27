@@ -10,7 +10,7 @@ import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/** Export only verified original top-level RPFs, never payloads or installed archives. */
+/** Export verified original archives or original modified entries, never OIV replacement payloads. */
 public final class OivBackupExport {
     private OivBackupExport() {}
 
@@ -41,14 +41,26 @@ public final class OivBackupExport {
     /** Owns and closes output. Returns SHA-256 of complete ZIP for read-back verification. */
     public static String write(OutputStream output, List<Entry> entries, Consumer<String> progress)
             throws IOException {
+        return writeZip(output, entries, null, progress);
+    }
+
+    /** Modified-files export includes a restore manifest, even for an add-only package. */
+    public static String writeModified(OutputStream output, List<Entry> entries, String manifest,
+            Consumer<String> progress) throws IOException {
+        Objects.requireNonNull(manifest, "Restore manifest");
+        return writeZip(output, entries, manifest, progress);
+    }
+
+    private static String writeZip(OutputStream output, List<Entry> entries, String manifest,
+            Consumer<String> progress) throws IOException {
         MessageDigest zipHash = sha256();
         try (ZipOutputStream zip = new ZipOutputStream(new DigestOutputStream(output, zipHash))) {
-            if (entries.isEmpty()) throw new IOException("No original backups");
+            if (manifest == null && entries.isEmpty()) throw new IOException("No original backups");
             Set<String> paths = new HashSet<>();
             for (Entry entry : entries) {
                 String normalized = OivPackage.path(entry.path);
                 if (!normalized.equals(entry.path) ||
-                        !normalized.toLowerCase(Locale.ROOT).endsWith(".rpf") ||
+                        (manifest == null && !normalized.toLowerCase(Locale.ROOT).endsWith(".rpf")) ||
                         !paths.add(normalized.toLowerCase(Locale.ROOT)) ||
                         !entry.hash.matches("[0-9a-f]{64}") || !entry.file.isFile())
                     throw new IOException("Invalid backup entry: " + entry.path);
@@ -75,6 +87,13 @@ public final class OivBackupExport {
                     throw new IOException("Original backup integrity mismatch: " + entry.path);
                 zip.closeEntry();
                 sums.append(entry.hash).append("  ").append(name).append('\n');
+            }
+            if (manifest != null) {
+                byte[] json = manifest.getBytes(StandardCharsets.UTF_8);
+                zip.putNextEntry(new ZipEntry("RESTORE_MANIFEST.json"));
+                zip.write(json);
+                zip.closeEntry();
+                sums.append(hex(sha256().digest(json))).append("  RESTORE_MANIFEST.json\n");
             }
             zip.putNextEntry(new ZipEntry("SHA256SUMS.txt"));
             zip.write(sums.toString().getBytes(StandardCharsets.UTF_8));

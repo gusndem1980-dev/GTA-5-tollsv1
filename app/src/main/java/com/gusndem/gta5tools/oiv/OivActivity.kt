@@ -53,6 +53,15 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
     var hasBackup by mutableStateOf(installer.hasBackup)
         private set
 
+    var modifiedOnly by mutableStateOf(false)
+        private set
+    var hasModifiedBackup by mutableStateOf(installer.hasModifiedBackup)
+        private set
+
+    fun chooseBackupMode(modified: Boolean) {
+        if (!busy && !hasBackup) modifiedOnly = modified
+    }
+
     fun selectPackage(uri: Uri) {
         if (busy) return
         pack = null
@@ -92,25 +101,31 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
         val file = selected ?: return
         val folder = tree ?: return
         if (busy || hasBackup || pack?.unsupported?.isNotEmpty() != false) return
+        val mode = modifiedOnly
         runTask {
-            val count = installer.install(file, folder, ::progress)
-            "Installed $count operation(s). Original backup retained."
+            val count = installer.install(file, folder, mode, ::progress)
+            if (mode) "Installed $count operation(s). Modified-files backup retained."
+            else "Installed $count operation(s). Full archive backup retained."
         }
     }
 
     fun restore() {
         if (busy || !hasBackup) return
         runTask {
+            val modified = installer.hasModifiedBackup
             installer.restore(::progress)
-            "Original RPF archives restored and verified."
+            if (modified) "Original entries restored and verified in rebuilt archives."
+            else "Original RPF archives restored and verified."
         }
     }
 
     fun exportBackup(uri: Uri) {
         if (busy || !hasBackup) return
         runTask {
+            val modified = installer.hasModifiedBackup
             val count = installer.exportBackup(uri, ::progress)
-            "Exported $count original RPF(s). ZIP verified. Internal backup retained."
+            val kind = if (modified) "original file(s) and restore manifest" else "original RPF(s)"
+            "Exported $count $kind. ZIP verified. Internal backup retained."
         }
     }
 
@@ -130,6 +145,7 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
                 status = "Error: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 hasBackup = installer.hasBackup
+                hasModifiedBackup = installer.hasModifiedBackup
                 busy = false
             }
         }
@@ -194,6 +210,24 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                     Text(unsupported, color = MaterialTheme.colorScheme.error)
                 }
                 item {
+                    if (!model.hasBackup) {
+                        Text(tr("Mode backup", "Backup mode"), style = MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            RadioButton(selected = !model.modifiedOnly, onClick = { model.chooseBackupMode(false) }, enabled = !model.busy)
+                            Column {
+                                Text(tr("Arsip penuh (disarankan)", "Full archive (recommended)"))
+                                Text(tr("Restore RPF identik dengan original.", "Byte-identical original RPF restore."), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            RadioButton(selected = model.modifiedOnly, onClick = { model.chooseBackupMode(true) }, enabled = !model.busy)
+                            Column {
+                                Text(tr("Hanya file yang dimodifikasi", "Modified files only"))
+                                Text(tr("Lebih hemat penyimpanan permanen; restore melalui rebuild.",
+                                    "Less retained storage; restore by rebuilding."), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                     Button(onClick = { confirm = true },
                         enabled = !model.busy && !model.hasBackup && model.tree != null &&
                                 pack.actions.isNotEmpty() && pack.unsupported.isEmpty(),
@@ -205,15 +239,25 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
             if (model.hasBackup) item {
                 Text(tr("Backup instalasi terakhir tersedia. Restore diperlukan sebelum memasang OIV lain.",
                     "Last installation backup available. Restore it before installing another OIV."))
-                OutlinedButton(onClick = { exportBackup.launch("OIV-original-backup-${System.currentTimeMillis()}.zip") },
+                Text(if (model.hasModifiedBackup) tr("Mode: file yang dimodifikasi", "Mode: modified files")
+                    else tr("Mode: arsip penuh", "Mode: full archive"))
+                OutlinedButton(onClick = {
+                    val mode = if (model.hasModifiedBackup) "modified" else "full"
+                    exportBackup.launch("OIV-$mode-backup-${System.currentTimeMillis()}.zip")
+                },
                     enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
                     Text(tr("Ekspor backup original (ZIP)", "Export original backup (ZIP)"))
                 }
-                Text(tr("ZIP berisi RPF asli dan checksum; untuk pemulihan manual.",
+                Text(if (model.hasModifiedBackup) tr("ZIP berisi file original, daftar perubahan, dan checksum; pemulihan manual.",
+                    "ZIP contains original files, change manifest and checksums; manual recovery.")
+                    else tr("ZIP berisi RPF asli dan checksum; untuk pemulihan manual.",
                     "ZIP contains original RPFs and checksums for manual recovery."),
                     style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { confirmRestore = true }, enabled = !model.busy,
-                    modifier = Modifier.fillMaxWidth()) { Text(tr("Restore RPF original", "Restore original RPF")) }
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(if (model.hasModifiedBackup) tr("Restore file original", "Restore original files")
+                        else tr("Restore RPF original", "Restore original RPF"))
+                }
             }
             if (model.busy) item {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -229,8 +273,11 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text(tr("Konfirmasi instalasi", "Confirm installation")) },
-        text = { Text(tr("RPF asli pada folder terpilih akan diubah setelah semua hasil rebuild dan backup disiapkan. Pastikan game tertutup.",
-                         "Original archives in the selected folder will be changed only after all rebuilds and backups are staged. Ensure the game is closed.")) },
+        text = { Text(if (model.modifiedOnly) tr(
+            "Mode ringan tetap memerlukan ruang sementara untuk RPF penuh dan pengujian restore. Setelah berhasil, hanya file original yang diubah dan daftar penambahan disimpan. Restore mungkin tidak identik secara biner. Tutup game.",
+            "File-only mode still needs temporary space for full archives and restore testing. After success, only modified originals and additions metadata remain. Restore may not be byte-identical. Close the game.")
+        else tr("RPF asli pada folder terpilih akan diubah setelah semua hasil rebuild dan backup disiapkan. Pastikan game tertutup.",
+            "Original archives in the selected folder will be changed only after all rebuilds and backups are staged. Ensure the game is closed.")) },
         confirmButton = { TextButton(onClick = { confirm = false; model.install() }) { Text("Install") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr("Batal", "Cancel")) } })
     if (confirmRestore) AlertDialog(onDismissRequest = { confirmRestore = false },

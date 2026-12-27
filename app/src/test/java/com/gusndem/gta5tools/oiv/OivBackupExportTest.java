@@ -93,4 +93,51 @@ public class OivBackupExportTest {
             original.delete();
         }
     }
+
+    @Test public void modifiedBackupExportsOriginalFileAndRestoreManifest() throws Exception {
+        File original = File.createTempFile("original-entry-", ".bin");
+        try {
+            byte[] bytes = "old file only".getBytes(StandardCharsets.UTF_8);
+            Files.write(original.toPath(), bytes);
+            String manifest = "{\"mode\":\"modified\",\"delete\":[\"new.txt\"]}";
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            String zipHash = OivBackupExport.writeModified(output,
+                    Collections.singletonList(new OivBackupExport.Entry(
+                            "update.rpf/inner.rpf/data/original.txt", original, hash(bytes))),
+                    manifest, message -> {});
+            assertEquals(hash(output.toByteArray()), zipHash);
+            Map<String, byte[]> entries = unzip(output.toByteArray());
+            assertEquals(3, entries.size());
+            assertArrayEquals(bytes, entries.get("originals/update.rpf/inner.rpf/data/original.txt"));
+            assertEquals(manifest, new String(entries.get("RESTORE_MANIFEST.json"), StandardCharsets.UTF_8));
+            assertTrue(new String(entries.get("SHA256SUMS.txt"), StandardCharsets.UTF_8)
+                    .contains(hash(manifest.getBytes(StandardCharsets.UTF_8)) + "  RESTORE_MANIFEST.json"));
+        } finally { original.delete(); }
+    }
+
+    @Test public void addOnlyBackupHasManifestWithoutOriginalPayloads() throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        String manifest = "{\"deletions\":[\"new.txt\"]}";
+        OivBackupExport.writeModified(output, Collections.emptyList(), manifest, message -> {});
+        Map<String, byte[]> entries = unzip(output.toByteArray());
+        assertEquals(2, entries.size());
+        assertArrayEquals(manifest.getBytes(StandardCharsets.UTF_8), entries.get("RESTORE_MANIFEST.json"));
+        try {
+            OivBackupExport.write(new ByteArrayOutputStream(), Collections.emptyList(), message -> {});
+            fail("Empty full archive backup accepted");
+        } catch (IOException expected) { }
+    }
+
+    private static Map<String, byte[]> unzip(byte[] data) throws IOException {
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(data))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                OivPackage.copyBounded(zip, bytes, 1024 * 1024);
+                entries.put(entry.getName(), bytes.toByteArray());
+            }
+        }
+        return entries;
+    }
 }
