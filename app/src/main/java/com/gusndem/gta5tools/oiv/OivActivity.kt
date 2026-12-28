@@ -1,7 +1,6 @@
 package com.gusndem.gta5tools.oiv
 
 import android.app.Application
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.text.format.Formatter
@@ -45,6 +44,7 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
     private val resolver = application.contentResolver
     private val installer = OivStackInstaller(resolver, File(application.filesDir, "oiv-stack"),
         File(application.filesDir, "oiv-backup"), application.cacheDir)
+    private val gameDirectory = OivGameDirectory(application, installer::validateRoot)
     private var selected: File? = null
     var pack by mutableStateOf<OivPackage?>(null)
         private set
@@ -76,7 +76,15 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             try {
                 refreshManager()
-                if (stackReadable) status = ""
+                if (stackReadable) {
+                    status = ""
+                    try {
+                        tree = withContext(Dispatchers.IO) { gameDirectory.restore() }
+                    } catch (e: Exception) {
+                        tree = null
+                        status = "Saved game folder unavailable: ${e.message}. Select the folder again; keep existing backups."
+                    }
+                }
             } finally { busy = false }
         }
     }
@@ -134,16 +142,30 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun selectFolder(uri: Uri) {
-        if (busy) return
-        try {
-            installer.validateRoot(uri)
-            resolver.takePersistableUriPermission(uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            tree = uri
-            inspection = null
-            status = ""
-        } catch (e: Exception) {
-            status = "Cannot select game folder: ${e.message}"
+        if (busy || !stackReadable) return
+        runTask {
+            // Permission and stack checks precede storing the new URI. The old valid
+            // selection remains unchanged if the picker result cannot be used.
+            val chosen = gameDirectory.select(uri)
+            withContext(Dispatchers.Main) {
+                tree = chosen
+                inspection = null
+            }
+            "Game folder saved. It will be reused automatically."
+        }
+    }
+
+    /** If access is lost during a session, require a new folder selection before writing. */
+    private suspend fun validateSelectedFolder(folder: Uri) {
+        try { gameDirectory.validateAccess(folder) }
+        catch (e: Exception) {
+            withContext(Dispatchers.Main) {
+                if (tree == folder) {
+                    tree = null
+                    inspection = null
+                }
+            }
+            throw IllegalStateException("Game folder unavailable; select the same root again if mods are installed: ${e.message}", e)
         }
     }
 
@@ -155,6 +177,7 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
         inspection = null
         runTask {
             val start = android.os.SystemClock.elapsedRealtime()
+            validateSelectedFolder(folder)
             val result = installer.inspect(file, folder, ::progress)
             val duration = String.format(java.util.Locale.US, "%.2f s",
                 (android.os.SystemClock.elapsedRealtime() - start) / 1000.0)
@@ -173,6 +196,7 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
         val fast = fastInstall
         runTask {
             val start = android.os.SystemClock.elapsedRealtime()
+            validateSelectedFolder(folder)
             val result = installer.install(file, folder, fast, mode, approved, ::progress)
             val duration = String.format(java.util.Locale.US, "%.2f s",
                 (android.os.SystemClock.elapsedRealtime() - start) / 1000.0)
@@ -327,9 +351,18 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
             item {
                 Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !model.busy,
                     modifier = Modifier.fillMaxWidth()) { Text(tr("Pilih paket OIV", "Choose OIV package")) }
-                OutlinedButton(onClick = { folder.launch(null) }, enabled = !model.busy,
-                    modifier = Modifier.fillMaxWidth()) { Text(tr("Pilih folder game (root)", "Choose game root folder")) }
+                OutlinedButton(onClick = { folder.launch(model.tree) }, enabled = !model.busy && model.stackReadable,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(if (model.tree == null) tr("Pilih folder game (root)", "Choose game root folder")
+                        else tr("Ubah folder game (root)", "Change game root folder"))
+                }
                 Text(model.tree?.lastPathSegment ?: tr("Folder game belum dipilih", "No game folder selected"))
+                if (model.tree != null) Text(tr("Folder tersimpan otomatis", "Folder saved automatically"),
+                    style = MaterialTheme.typography.bodySmall)
+                if (model.installedPackages.isNotEmpty()) Text(tr(
+                    "Gunakan root yang sama sampai seluruh mod dipulihkan.",
+                    "Use the same root until all mods are restored."),
+                    style = MaterialTheme.typography.bodySmall)
             }
             if (model.busy) item {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
