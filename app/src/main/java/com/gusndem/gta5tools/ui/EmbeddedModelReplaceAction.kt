@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -39,6 +41,8 @@ internal fun EmbeddedModelReplaceAction(
     }
 
     var pending by remember(state.model, textureIndex) { mutableStateOf<PendingModelReplacement?>(null) }
+    var direct by remember(state.model, textureIndex) { mutableStateOf(false) }
+    var confirmDirect by remember(state.model, textureIndex) { mutableStateOf(false) }
     val active = remember(state.model, textureIndex) { booleanArrayOf(true) }
     DisposableEffect(state.model, textureIndex) {
         active[0] = true
@@ -103,6 +107,10 @@ internal fun EmbeddedModelReplaceAction(
                             finish(null)
                         } else {
                             pending = PendingModelReplacement(uri, bytes)
+                            if (direct) {
+                                confirmDirect = true
+                                return@onUi
+                            }
                             val base = state.title.substringBeforeLast('.')
                                 .replace(Regex("[^A-Za-z0-9_.+-]"), "_").trim('.').take(90)
                                 .ifEmpty { "model" }
@@ -123,7 +131,8 @@ internal fun EmbeddedModelReplaceAction(
         }
     }
 
-    OutlinedButton(onClick = {
+    fun chooseDds(toArchive: Boolean) {
+        direct = toArchive
         onMessage(null)
         onBusy(true)
         try {
@@ -131,11 +140,40 @@ internal fun EmbeddedModelReplaceAction(
         } catch (e: Exception) {
             finish(AppHelpers.describeError(tr(en, "Gagal membuka pemilih DDS", "Cannot open DDS picker"), e))
         }
-    }, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("embedded_replace_${extension}_dds")) {
+    }
+
+    OutlinedButton(onClick = { chooseDds(false) }, enabled = enabled,
+        modifier = Modifier.fillMaxWidth().testTag("embedded_replace_${extension}_dds")) {
         Text(tr(en, "Replace DDS · Simpan ${kind.name} baru", "Replace DDS · Save new ${kind.name}"))
     }
-    Text(tr(en, "DDS DXT harus sama resolusi, format, mipmap, dan panjang data. Model/RPF sumber tidak ditimpa.",
-        "DXT DDS must match resolution, format, mipmaps and data length. Source model/RPF is not overwritten."),
+    if (state.entry != null) {
+        val canDirect = controller.canApplyEmbedded(state)
+        OutlinedButton(onClick = { chooseDds(true) }, enabled = enabled && canDirect,
+            modifier = Modifier.fillMaxWidth().testTag("embedded_replace_rpf")) {
+            Text(tr(en, "Replace DDS · Simpan ke RPF", "Replace DDS · Save to RPF"))
+        }
+        if (!canDirect && enabled) Text(tr(en, "Selesaikan staging/backup aktif atau buka ulang model untuk simpan langsung.",
+            "Resolve staging/active backup or reopen model to save directly."), style = MaterialTheme.typography.bodySmall)
+    }
+    if (confirmDirect) AlertDialog(
+        onDismissRequest = { confirmDirect = false; pending = null; finish(null) },
+        title = { Text(tr(en, "Simpan ke RPF?", "Save to RPF?")) },
+        text = { Text(tr(en,
+            "Tutup game. Arsip induk akan dibackup penuh, lalu RPF direbuild. Butuh ruang tambahan. Hanya satu backup aktif; restore atau hapus backup sebelum edit berikutnya.",
+            "Close the game. A full root archive backup will be retained before rebuilding. Extra space required. One active backup; restore or delete it before the next edit.")) },
+        confirmButton = { TextButton(onClick = {
+            confirmDirect = false
+            val selected = pending
+            pending = null
+            if (selected == null) finish(null)
+            else controller.applyEmbeddedArchive(state, patch, selected.bytes, ::finish)
+        }) { Text(tr(en, "Simpan dengan backup", "Save with backup")) } },
+        dismissButton = { TextButton(onClick = { confirmDirect = false; pending = null; finish(null) }) {
+            Text(tr(en, "Batal", "Cancel"))
+        } }
+    )
+    Text(tr(en, "DDS DXT harus sama resolusi, format, mipmap, dan panjang data. Simpan model baru tidak mengubah RPF sumber.",
+        "DXT DDS must match resolution, format, mipmaps and data length. Saving a new model does not change the source RPF."),
         style = MaterialTheme.typography.bodySmall)
 }
 

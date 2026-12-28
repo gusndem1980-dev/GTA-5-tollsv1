@@ -135,6 +135,7 @@ internal fun Editor3DScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(tr(en, "Buka model lepas", "Open loose model"))
                 }
+                EmbeddedBackupAction(controller)
                 Text(tr(en, "Pilih satu model dan YTD pendamping (opsional). Hanya preview.",
                     "Choose one model and optional companion YTDs. Preview only."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -179,6 +180,7 @@ internal fun Editor3DScreen(
                 .testTag("open_loose_model_button")) {
             Text(tr(en, "Buka model lepas", "Open loose model"))
         }
+        EmbeddedBackupAction(controller)
         OutlinedTextField(
             value = controller.editor3dSearchQuery,
             onValueChange = { controller.editor3dSearchQuery = it },

@@ -110,6 +110,8 @@ internal class RpfEditorController(private val appContext: Context) {
     var modelViewer by mutableStateOf<ModelViewerState?>(null)
     // SAF source documents are never valid embedded-texture export destinations.
     var modelInputUris: Set<Uri> = emptySet()
+    var modelArchiveSource: EmbeddedArchiveSource? = null
+    var embeddedBackupRevision by mutableIntStateOf(0)
     var modelYtdReturn by mutableStateOf<ModelYtdReturnTarget?>(null)
 
     // Convert Ped → DLC state

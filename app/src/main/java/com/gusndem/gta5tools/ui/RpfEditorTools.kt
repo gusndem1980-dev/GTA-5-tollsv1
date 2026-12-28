@@ -1044,6 +1044,9 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
     val nestedSource = currentArchiveFile
     val topUri = selectedUri
     val stagedModel = stagedReplacements[entry.displayPath]
+    val sourceVersion = versionTick
+    val sourcePaths = archiveStack.mapNotNull { it.parentEntry?.displayPath } + entry.displayPath
+    val cleanSource = !anyStagedChangesInChain() && sourcePaths.size == archiveStack.size + 1
     val base = entry.name.substringBeforeLast('.')
     val pairNames = ModelPreviewInput.pairedYtdNames(entry.name)
     val pairEntry = archiveSnap?.entries?.firstOrNull { e ->
@@ -1267,9 +1270,13 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
                 }
             val model = YftModel.parse(modelBytes, ytdBytesList, paintRgb, wheelScales, wheelRgb,
                 fileKind = kind, sharedTextures = sharedResolver)
+            val archiveModelSource = if (topUri != null && cleanSource) EmbeddedArchiveSource(
+                topUri, sourcePaths, java.security.MessageDigest.getInstance("SHA-256").digest(modelBytes), sourceVersion
+            ) else null
             onUi {
                 progress = null
                 modelInputUris = setOfNotNull(topUri)
+                modelArchiveSource = archiveModelSource
                 modelViewer = ModelViewerState(
                     entry = entry,
                     pairEntry = pairEntry,

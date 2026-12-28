@@ -72,27 +72,35 @@ object SafeUriWriter {
         resolver: ContentResolver,
         targetUri: Uri,
         sourceFile: File,
-        expectedSize: Long = sourceFile.length()
+        expectedSize: Long = sourceFile.length(),
+        retainedOriginal: File? = null,
+        expectedOriginalSha256: ByteArray? = null
     ): WriteResult {
         require(sourceFile.isFile && sourceFile.length() == expectedSize && expectedSize > 0L)
         val expected = digest(FileInputStream(sourceFile))
         check(expected.first == expectedSize)
         val originalSize = resolver.openFileDescriptor(targetUri, "r")?.use { it.statSize } ?: -1L
         val available = sourceFile.absoluteFile.parentFile?.usableSpace ?: 0L
-        if (originalSize > 0L && available > 0L) {
+        if (retainedOriginal == null && originalSize > 0L && available > 0L) {
             require(available >= originalSize) { "Insufficient storage for verified recovery backup" }
         }
-        val backup = File.createTempFile("rpf-recovery-", ".bak", sourceFile.absoluteFile.parentFile)
+        val backup = retainedOriginal ?: File.createTempFile("rpf-recovery-", ".bak", sourceFile.absoluteFile.parentFile)
+        require(backup.isFile && backup.canonicalFile != sourceFile.canonicalFile)
         var preserveBackup = false
         try {
-            val input = resolver.openInputStream(targetUri) ?: error("Cannot back up original")
-            input.use { src ->
-                FileOutputStream(backup).use { out ->
-                    src.copyTo(out, 512 * 1024)
-                    out.fd.sync()
+            if (retainedOriginal == null) {
+                val input = resolver.openInputStream(targetUri) ?: error("Cannot back up original")
+                input.use { src ->
+                    FileOutputStream(backup).use { out ->
+                        src.copyTo(out, 512 * 1024)
+                        out.fd.sync()
+                    }
                 }
             }
             val original = digest(FileInputStream(backup))
+            require(expectedOriginalSha256 == null || original.second.contentEquals(expectedOriginalSha256)) {
+                "Source changed since backup/preview; write blocked."
+            }
             verify(resolver, targetUri, original)
             preserveBackup = true
             try {
@@ -116,7 +124,7 @@ object SafeUriWriter {
                 throw IllegalStateException("Write failed; original verified intact. Use Save As.", failure)
             }
         } finally {
-            if (!preserveBackup) backup.delete()
+            if (retainedOriginal == null && !preserveBackup) backup.delete()
         }
     }
 
