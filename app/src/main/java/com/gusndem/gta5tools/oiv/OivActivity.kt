@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,6 +17,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -43,7 +45,6 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
     private val resolver = application.contentResolver
     private val installer = OivStackInstaller(resolver, File(application.filesDir, "oiv-stack"),
         File(application.filesDir, "oiv-backup"), application.cacheDir)
-    private val initialStack = runCatching { installer.items() }
     private var selected: File? = null
     var pack by mutableStateOf<OivPackage?>(null)
         private set
@@ -51,22 +52,48 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
         private set
     var tree by mutableStateOf<Uri?>(null)
         private set
-    var busy by mutableStateOf(false)
+    var busy by mutableStateOf(true)
         private set
-    var status by mutableStateOf(initialStack.exceptionOrNull()?.let {
-        "Cannot read OIV stack: ${it.message}; keep app data and restart"
-    } ?: "")
+    var status by mutableStateOf("Loading OIV manager...")
         private set
-    var installedPackages by mutableStateOf(initialStack.getOrDefault(emptyList()))
+    var installedPackages by mutableStateOf<List<OivStackInstaller.Item>>(emptyList())
         private set
-    var stackReadable by mutableStateOf(initialStack.isSuccess)
+    var history by mutableStateOf(OivManagerHistory.Snapshot())
+        private set
+    var stackReadable by mutableStateOf(false)
         private set
     val canInstall: Boolean get() = stackReadable && installedPackages.all { it.active }
+    val canRestoreAll: Boolean get() = stackReadable && installedPackages.isNotEmpty() &&
+        installedPackages.all { it.active && it.readable }
     var modifiedOnly by mutableStateOf(false)
         private set
     var fastInstall by mutableStateOf(false)
         private set
     private var pendingExportId: String? = null
+    private var reportingProgress = false
+
+    init {
+        viewModelScope.launch {
+            try {
+                refreshManager()
+                if (stackReadable) status = ""
+            } finally { busy = false }
+        }
+    }
+
+    private suspend fun refreshManager() {
+        try {
+            val snapshot = withContext(Dispatchers.IO) { installer.managerSnapshot() }
+            installedPackages = snapshot.items
+            history = snapshot.history
+            if (inspection?.stackIds != installedPackages.map { it.id }) inspection = null
+            stackReadable = true
+        } catch (e: Exception) {
+            inspection = null
+            stackReadable = false
+            status = "Cannot refresh OIV stack: ${e.message}; keep app data and restart"
+        }
+    }
 
     fun chooseBackupMode(modified: Boolean) {
         if (!busy && canInstall) {
@@ -161,6 +188,7 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
                 if (result.overlaps > 0) add("Shared RPF: ${result.overlaps}. Restore latest first.")
                 if (result.possibleConflicts > 0) add("Possible matching targets: ${result.possibleConflicts}. Latest mod takes precedence.")
                 if (result.forcedFull) add("Full backup required to preserve earlier mods.")
+                result.historyWarning?.let { add(it) }
             }
             withContext(Dispatchers.Main) {
                 selected?.delete()
@@ -182,7 +210,27 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
                 (android.os.SystemClock.elapsedRealtime() - start) / 1000.0)
             val fast = restored.mode in setOf("fast", "fast-nested")
             val label = if (fast) "Fast restore" else "Restore"
-            "$label verified in $duration: ${restored.title}. Previous state recovered."
+            listOfNotNull("$label verified in $duration: ${restored.title}. Previous state recovered.",
+                restored.historyWarning).joinToString(" ")
+        }
+    }
+
+    fun restoreAll() {
+        if (busy || !canRestoreAll) return
+        val ids = installedPackages.map { it.id }
+        inspection = null
+        runTask {
+            val start = android.os.SystemClock.elapsedRealtime()
+            val result = installer.restoreAll(ids, ::progress)
+            val duration = String.format(java.util.Locale.US, "%.2f s",
+                (android.os.SystemClock.elapsedRealtime() - start) / 1000.0)
+            val outcome = result.outcome
+            val message = if (outcome.failedId == null)
+                "Restore All verified: ${outcome.completed}/${outcome.total} packages in $duration."
+            else "Restore All stopped: ${outcome.completed}/${outcome.total} completed in $duration. " +
+                "Failed: ${result.failedTitle ?: outcome.failedId} — ${outcome.error}. " +
+                "Older packages not attempted; keep remaining backups."
+            (listOf(message) + result.historyWarnings).joinToString(" ")
         }
     }
 
@@ -203,30 +251,26 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
 
     private fun progress(message: String) {
         // State updates occur on Main; actual archive work never runs on Main.
-        viewModelScope.launch(Dispatchers.Main) { if (busy) status = message }
+        viewModelScope.launch(Dispatchers.Main) { if (busy && reportingProgress) status = message }
     }
 
     private fun runTask(job: suspend () -> String) {
         if (busy) return
         busy = true
+        reportingProgress = true
         status = ""
         viewModelScope.launch {
             try {
-                status = withContext(Dispatchers.IO) { job() }
+                val result = withContext(Dispatchers.IO) { job() }
+                reportingProgress = false
+                status = result
             } catch (e: Exception) {
+                reportingProgress = false
                 status = "Error: ${e.message ?: e.javaClass.simpleName}"
             } finally {
-                try {
-                    installedPackages = withContext(Dispatchers.IO) { installer.items() }
-                    if (inspection?.stackIds != installedPackages.map { it.id }) inspection = null
-                    stackReadable = true
-                } catch (e: Exception) {
-                    inspection = null
-                    stackReadable = false
-                    status = "Cannot refresh OIV stack: ${e.message}; restart app before continuing"
-                } finally {
-                    busy = false
-                }
+                reportingProgress = false
+                try { refreshManager() }
+                finally { busy = false }
             }
         }
     }
@@ -237,9 +281,17 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
     }
 }
 
+private fun oivDate(time: Long, english: Boolean): String =
+    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT,
+        if (english) java.util.Locale.US else java.util.Locale.forLanguageTag("id-ID"))
+        .format(java.util.Date(time))
+
 @Composable
 private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
     fun tr(id: String, en: String) = if (english) en else id
+    val context = LocalContext.current
+    fun bytes(value: Long?) = value?.let { Formatter.formatFileSize(context, it) }
+        ?: tr("Tidak diketahui", "Unknown")
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         it?.let(model::selectPackage)
     }
@@ -251,6 +303,9 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
     }
     var confirm by remember { mutableStateOf(false) }
     var restoreId by remember { mutableStateOf<String?>(null) }
+    var confirmAll by remember { mutableStateOf(false) }
+    var detailId by remember { mutableStateOf<String?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
     val pack = model.pack
     val inspection = model.inspection
     val ready = !model.busy && model.canInstall && model.tree != null &&
@@ -363,18 +418,31 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                         "Installation blocked to avoid a partial package."), color = MaterialTheme.colorScheme.error)
                 }
             }
-            if (model.installedPackages.isNotEmpty()) {
-                item {
-                    HorizontalDivider()
-                    Text(tr("Paket terpasang (${model.installedPackages.size})",
-                            "Installed packages (${model.installedPackages.size})"),
-                        style = MaterialTheme.typography.titleLarge)
-                    Text(tr("Backup terpisah per paket. Restore mulai dari paket terbaru. Target sama mengikuti mod terbaru.",
-                        "Separate backup per package. Restore newest first. Latest mod wins for matching targets."))
-                    if (!model.canInstall) Text(tr("Selesaikan pemulihan backup yang tertunda sebelum instal OIV lain.",
-                        "Recover the pending backup before installing another OIV."),
+            item {
+                HorizontalDivider()
+                Text(tr("Mod Manager", "Mod Manager"), style = MaterialTheme.typography.titleLarge)
+                Text(if (model.stackReadable)
+                    tr("${model.installedPackages.size} paket terpasang", "${model.installedPackages.size} installed packages")
+                    else if (model.busy) tr("Memuat daftar paket...", "Loading packages...")
+                    else tr("Daftar paket tidak dapat dibaca", "Cannot read packages"))
+                val total = if (model.stackReadable) OivManagerPolicy.totalBytes(model.installedPackages.map { it.backupBytes }) else null
+                Text(tr("Total backup aktif: ${bytes(total)}", "Total active backup: ${bytes(total)}"))
+                if (model.installedPackages.isNotEmpty()) {
+                    Text(tr("Restore mulai dari paket terbaru. Target sama mengikuti mod terbaru.",
+                        "Restore newest first. Latest mod wins for matching targets."),
+                        style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { confirmAll = true },
+                        enabled = !model.busy && model.canRestoreAll,
+                        modifier = Modifier.fillMaxWidth()) { Text("Restore All") }
+                    if (!model.canRestoreAll && model.stackReadable) Text(tr(
+                        "Pulihkan backup tertunda satu per satu sebelum Restore All.",
+                        "Recover pending backups individually before Restore All."),
                         color = MaterialTheme.colorScheme.error)
                 }
+                OutlinedButton(onClick = { showHistory = true }, enabled = !model.busy && model.stackReadable,
+                    modifier = Modifier.fillMaxWidth()) { Text(tr("Riwayat", "History")) }
+            }
+            if (model.installedPackages.isNotEmpty()) {
                 items(model.installedPackages.asReversed(), key = { it.id }) { installed ->
                     val latest = installed.id == model.installedPackages.lastOrNull()?.id
                     val mode = when (installed.mode) {
@@ -386,11 +454,23 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                     }
                     Text(installed.title, style = MaterialTheme.typography.titleMedium)
                     Text("Mode: $mode")
+                    Text(tr("Backup: ${bytes(installed.backupBytes)}", "Backup: ${bytes(installed.backupBytes)}"))
+                    Text(installed.installedAt?.let { tr("Dipasang: ${oivDate(it, english)}",
+                        "Installed: ${oivDate(it, english)}") } ?: tr("Tanggal instalasi tidak tercatat", "Install date not recorded"),
+                        style = MaterialTheme.typography.bodySmall)
                     if (installed.actionCount > 0) Text(tr("${installed.actionCount} operasi • ${installed.archivePaths.size} RPF",
                         "${installed.actionCount} operations • ${installed.archivePaths.size} RPFs"),
                         style = MaterialTheme.typography.bodySmall)
                     if (!installed.active) Text(tr("Pemulihan diperlukan", "Recovery required"),
                         color = MaterialTheme.colorScheme.error)
+                    if (installed.changes != null) {
+                        val added = installed.changes.count { it.kind == OivConflictPolicy.Kind.ADD }
+                        val replaced = installed.changes.count { it.kind == OivConflictPolicy.Kind.REPLACE }
+                        Text("ADD: $added • REPLACE: $replaced", style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick = { detailId = installed.id }, enabled = !model.busy) {
+                        Text(tr("Detail file", "File details"))
+                    }
                     OutlinedButton(onClick = { exportBackup.launch(model.prepareExport(installed.id)) },
                         enabled = !model.busy && model.stackReadable && installed.readable,
                         modifier = Modifier.fillMaxWidth()) {
@@ -449,4 +529,58 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
             confirmButton = { TextButton(onClick = { restoreId = null; model.restore(id) }) { Text("Restore") } },
             dismissButton = { TextButton(onClick = { restoreId = null }) { Text(tr("Batal", "Cancel")) } })
     }
+    if (confirmAll && model.canRestoreAll) AlertDialog(
+        onDismissRequest = { confirmAll = false },
+        title = { Text(tr("Restore semua paket?", "Restore all packages?")) },
+        text = { Text(tr(
+            "Semua ${model.installedPackages.size} paket akan dipulihkan dari yang terbaru ke terlama. Backup hanya dihapus setelah restore paket tersebut terverifikasi. Bila gagal, proses berhenti dan paket yang lebih lama tidak disentuh. Ekspor backup dahulu jika diperlukan. Tutup game.",
+            "All ${model.installedPackages.size} packages will be restored newest to oldest. Each backup is removed only after that package is verified. On failure, the process stops and older packages are not attempted. Export backups first if needed. Close the game.")) },
+        confirmButton = { TextButton(onClick = { confirmAll = false; model.restoreAll() }) { Text("Restore All") } },
+        dismissButton = { TextButton(onClick = { confirmAll = false }) { Text(tr("Batal", "Cancel")) } })
+    detailId?.let { id ->
+        val detail = model.installedPackages.firstOrNull { it.id == id }
+        if (detail != null) AlertDialog(
+            onDismissRequest = { detailId = null },
+            title = { Text(detail.title) },
+            text = {
+                val changes = detail.changes
+                if (changes == null) Text(tr(
+                    "Daftar operasi tidak tercatat. Pemulihan mengikuti status backup.",
+                    "Operation details were not recorded. Recovery follows backup status."))
+                else LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { Text(if (detail.active) tr("Target paket saat instalasi", "Package targets at install")
+                        else tr("Target yang direncanakan; transaksi perlu dipulihkan", "Planned targets; transaction needs recovery"),
+                        style = MaterialTheme.typography.bodySmall) }
+                    items(changes) { change ->
+                        Text(change.kind.name, style = MaterialTheme.typography.labelMedium)
+                        Text(change.destination, style = MaterialTheme.typography.bodySmall)
+                        HorizontalDivider()
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { detailId = null }) { Text(tr("Tutup", "Close")) } })
+    }
+    if (showHistory) AlertDialog(
+        onDismissRequest = { showHistory = false },
+        title = { Text(tr("Riwayat OIV", "OIV history")) },
+        text = {
+            val snapshot = model.history
+            LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (snapshot.warning != null) item { Text(snapshot.warning, color = MaterialTheme.colorScheme.error) }
+                if (snapshot.events.isEmpty()) item { Text(tr("Belum ada riwayat V5.", "No V5 history yet.")) }
+                else {
+                    item { Text(tr("Maksimum 100 operasi berhasil terakhir.", "Up to 100 most recent successful operations."),
+                        style = MaterialTheme.typography.bodySmall) }
+                    items(snapshot.events) { event ->
+                        Text("${event.kind.name} • ${event.title}", style = MaterialTheme.typography.titleSmall)
+                        Text("${oivDate(event.at, english)} • ${event.mode}", style = MaterialTheme.typography.bodySmall)
+                        if (event.actionCount > 0) Text(tr("${event.actionCount} operasi", "${event.actionCount} operations"),
+                            style = MaterialTheme.typography.bodySmall)
+                        HorizontalDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showHistory = false }) { Text(tr("Tutup", "Close")) } })
+
 }

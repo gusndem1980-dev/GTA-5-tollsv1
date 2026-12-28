@@ -27,11 +27,20 @@ internal class OivStackInstaller(
         private val idPattern = Regex("txn-[0-9]{20}-[a-f0-9-]{36}")
     }
 
+    data class Change(val kind: OivConflictPolicy.Kind, val destination: String)
     data class Item(val id: String, val title: String, val mode: String,
                     val active: Boolean, val readable: Boolean, val archivePaths: Set<String>,
-                    val actionCount: Int)
+                    val actionCount: Int, val installedAt: Long?, val backupBytes: Long?,
+                    val changes: List<Change>?)
     data class InstallResult(val count: Int, val mode: String, val overlaps: Int,
-                             val possibleConflicts: Int, val forcedFull: Boolean)
+                             val possibleConflicts: Int, val forcedFull: Boolean,
+                             val historyWarning: String?)
+    data class RestoreResult(val title: String, val mode: String, val historyWarning: String?)
+    data class RestoreAllResult(val outcome: OivManagerPolicy.BatchOutcome, val failedTitle: String?,
+                                val historyWarnings: List<String>)
+    data class ManagerSnapshot(val items: List<Item>, val history: OivManagerHistory.Snapshot)
+
+    private val managerHistory = OivManagerHistory(root)
 
     private data class Record(val id: String, val dir: File?, val engine: OivInstaller,
                               val journal: JSONObject?, val meta: JSONObject?, val active: Boolean) {
@@ -91,12 +100,26 @@ internal class OivStackInstaller(
         }
     }
 
-    fun items(): List<Item> = synchronized(lock) {
-        records().map { r ->
-            val paths = runCatching { r.targets().map { it.getString("path") }.toSet() }.getOrDefault(emptySet())
-            Item(r.id, r.title(), r.mode(), r.active, r.journal != null && paths.isNotEmpty(),
-                paths, r.meta?.optInt("actionCount", 0) ?: 0)
-        }
+    private fun item(record: Record): Item {
+        val paths = runCatching { record.targets().map { it.getString("path") }.toSet() }
+            .getOrDefault(emptySet())
+        val changes = runCatching {
+            val array = record.meta?.optJSONArray("changes") ?: return@runCatching null
+            (0 until array.length()).map { i ->
+                val change = array.getJSONObject(i)
+                val kind = OivConflictPolicy.Kind.valueOf(change.getString("kind"))
+                require(kind != OivConflictPolicy.Kind.BLOCKED)
+                Change(kind, change.getString("destination"))
+            }
+        }.getOrNull()
+        val bytes = runCatching { OivManagerPolicy.retainedBytes(record.dir ?: legacyHome) }.getOrNull()
+        return Item(record.id, record.title(), record.mode(), record.active,
+            record.journal != null && paths.isNotEmpty(), paths, record.meta?.optInt("actionCount", 0) ?: 0,
+            record.meta?.optLong("installedAt", 0L)?.takeIf { it > 0 }, bytes, changes)
+    }
+
+    fun managerSnapshot(): ManagerSnapshot = synchronized(lock) {
+        ManagerSnapshot(records().map(::item), managerHistory.snapshot())
     }
 
     private fun syncDirectory(dir: File) {
@@ -215,10 +238,14 @@ internal class OivStackInstaller(
         val forcedFull = modifiedOnly && !fast && !allowModified
         if (forcedFull) onProgress("Using full backup to preserve earlier mod's exact RPF state")
         val dir = nextDirectory()
+        val changes = JSONArray()
+        for (row in fresh.rows) changes.put(JSONObject().put("kind", row.target.kind.name)
+            .put("destination", row.target.destination))
         val meta = JSONObject().put("title", pack.title).put("state", "installing")
             .put("root", tree.toString()).put("actionCount", pack.actions.size)
             .put("actionKeys", JSONArray(actionKeys.toList()))
             .put("resolvedActionKeys", JSONArray(exactKeys.toList()))
+            .put("changes", changes)
         writeMeta(dir, meta)
         val engine = OivInstaller(resolver, File(dir, "backup"))
         try {
@@ -226,14 +253,18 @@ internal class OivStackInstaller(
                 fallbackModifiedOnly = allowModified)
             else engine.install(packageFile, tree, modifiedOnly && allowModified, onProgress)
             require(engine.hasBackup) { "Installer returned without a recovery journal" }
-            writeMeta(dir, meta.put("state", "active"))
+            val installedAt = System.currentTimeMillis()
+            writeMeta(dir, meta.put("state", "active").put("installedAt", installedAt))
             val mode = when {
                 engine.hasNestedFastBackup -> "fast-nested"
                 engine.hasFastBackup -> "fast"
                 engine.hasModifiedBackup -> "modified"
                 else -> "full"
             }
-            InstallResult(count, mode, overlap.size, conflicts, forcedFull || (fast && mode == "full" && !allowModified))
+            val warning = managerHistory.append(OivManagerHistory.Event(OivManagerHistory.Kind.INSTALL,
+                pack.title, mode, installedAt, count))
+            InstallResult(count, mode, overlap.size, conflicts,
+                forcedFull || (fast && mode == "full" && !allowModified), warning)
         } catch (failure: Exception) {
             // No journal means the underlying engine never wrote or already rolled back.
             // With a journal preserve the whole package directory for explicit recovery.
@@ -245,14 +276,17 @@ internal class OivStackInstaller(
         }
     }
 
-    fun restoreLatest(id: String, onProgress: (String) -> Unit): Item = synchronized(lock) {
+    fun restoreLatest(id: String, onProgress: (String) -> Unit): RestoreResult = synchronized(lock) {
         val entry = records().lastOrNull() ?: error("No installed OIV")
         require(entry.id == id) { "Restore the latest package first" }
         require(entry.journal != null) { "Unreadable recovery journal; do not clear app data" }
-        val item = Item(entry.id, entry.title(), entry.mode(), entry.active, true,
-            entry.targets().map { it.getString("path") }.toSet(), entry.meta?.optInt("actionCount") ?: 0)
+        // Validate the journal targets before changing the transaction marker.
+        entry.targets().forEach { it.getString("path") }
+        val title = entry.title()
+        val mode = entry.mode()
+        val actionCount = entry.meta?.optInt("actionCount", 0) ?: 0
         if (entry.dir != null) {
-            val meta = entry.meta ?: JSONObject().put("title", entry.title())
+            val meta = entry.meta ?: JSONObject().put("title", title)
             writeMeta(entry.dir, meta.put("state", "restoring"))
         }
         entry.engine.restore(onProgress)
@@ -261,7 +295,33 @@ internal class OivStackInstaller(
             dir.deleteRecursively()
             syncDirectory(root)
         }
-        item
+        val warning = managerHistory.append(OivManagerHistory.Event(OivManagerHistory.Kind.RESTORE,
+            title, mode, System.currentTimeMillis(), actionCount))
+        RestoreResult(title, mode, warning)
+    }
+
+    /** No batch bypass: each layer uses the same verified single restore, newest first. */
+    fun restoreAll(expectedIds: List<String>, onProgress: (String) -> Unit): RestoreAllResult = synchronized(lock) {
+        val entries = records()
+        require(entries.isNotEmpty() && entries.map { it.id } == expectedIds) {
+            "Installed packages changed; review before Restore All"
+        }
+        require(entries.all { record ->
+            record.active && record.journal != null &&
+                runCatching { record.targets().all { it.getString("path").isNotBlank() } }.getOrDefault(false)
+        }) {
+            "Recover pending or unreadable backups individually before Restore All"
+        }
+        val names = entries.associate { it.id to it.title() }
+        val warnings = linkedSetOf<String>()
+        var step = 0
+        val outcome = OivManagerPolicy.restoreNewestFirst(expectedIds) { id ->
+            val prefix = "Restore All: ${++step}/${expectedIds.size} — ${names.getValue(id)}"
+            onProgress(prefix)
+            restoreLatest(id) { detail -> onProgress("$prefix • $detail") }
+                .historyWarning?.let { warnings.add(it) }
+        }
+        RestoreAllResult(outcome, outcome.failedId?.let { names[it] }, warnings.toList())
     }
 
     fun export(id: String, uri: Uri, onProgress: (String) -> Unit): Int = synchronized(lock) {
