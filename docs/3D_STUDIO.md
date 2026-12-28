@@ -11,14 +11,23 @@ Branch: `development/3d-studio`, based on released v1.1.0. Version/signing remai
 - New preview paths limit combined input data to 64 MiB, declared inflated segments to 96 MiB, retained decoded pixels and geometry each to 48 MiB; oversized individual mips are omitted. These are initial conservative safeguards, not a guarantee against every OOM; preview resolution/format support depends on existing renderer/decoder. Unsupported texture formats may appear untextured. Missing texture count is shown where known.
 - Existing RPF vehicle/ped workflows preserve their legacy texture-discovery behavior. No global GPU or archive-engine rewrite.
 
+## M2 — texture resolution, memory and model information
+
+- M1 device gate: user reports all tests passed; advance to M2.
+- YDR from RPF: named companion/embedded textures first. If a shader's diffuse reference remains unresolved, inspect up to 24 additional direct YTD candidates, sorted by name affinity and proximity. Other directories and already-open parent archives are considered only for related names; unrelated dictionaries may be inspected in the model's own directory.
+- Match actual texture names case-insensitively and retain only dictionaries that contain a missing supported reference. Stop once all requested names are found or the shared M1 budget is exhausted (64 MiB input, 96 MiB declared valid resources, including named companions and scanned valid dictionaries). Malformed bytes read are also counted toward the fallback read limit. No new recursive nested RPF scan, no full game-root scan, no writes.
+- Static YDR preview decodes selected shader textures rather than unrelated textures from shared dictionaries. Vehicle/ped discovery and decode behavior stay unchanged. GL uploads reuse one temporary direct buffer across textures and geometry, and recreated EGL contexts forget stale object names. Texture mipmap/filter behavior is otherwise preserved. Actual RAM/GPU usage and rendering quality need measurement on device.
+- Info button displays source, format, initial visible/loaded parts, preview vertices/triangles, detected YTD texture count, decoded textures, fallback scan counts for RPF YDR, missing names (first 30), and geometry/ARGB pixel data sizes. Data sizes are not device heap/VRAM measurements; counts include generated preview geometry and loaded outfit variants.
+- Device test: a YDR with a non-matching companion filename in its own directory; a YDR with missing texture; a known embedded/paired YDR; loose models; compare YFT/YDD/livery/outfits with M1. Open/close several models and background/foreground the app. Confirm Info counts and file sizes unchanged. CI adds resolver ordering/early-stop/limit tests and synthetic triangle statistics.
+
 ## Test gates
 - CI: JVM tests include input selection, extension/version validation, bounded reads, declared size checks, and a synthetic triangle YDR parse (including invalid index and wrong type). Instrumentation APK compilation is not runtime testing.
 - Device: open a known-good YFT and YDD from an RPF; verify previous behavior. Open a YDR embedded-texture prop and a YDR + named YTD from RPF. Open loose YDR alone and loose YFT/YDD with YTD using the picker. Check rotation/zoom, close and switch models repeatedly. Confirm no file length/hash changes in preview. Invalid/multiple model selection should fail without changing active archive state.
 - Real-world different shader/vertex layouts may not render perfectly; verify on user-owned compatible model samples. No mesh editing, YDR embedded writes, live texture editing or arbitrary LOD/animation support claimed.
 
 ## Roadmap
-1. M1 — model inputs/YDR (implementation, pending device verification).
-2. M2 — texture resolver and memory/GPU improvements; model statistics.
+1. M1 — model inputs/YDR (user reports all device tests normal).
+2. M2 — bounded shared YTD fallback, preview upload buffer reuse and model information (implementation, device verification pending).
 3. M3 — part selection, wireframe, camera/background.
 4. M4 — safe integration with existing YTD editor and preview refresh.
 5. M5 — verified embedded YDR texture editing, if feasible.

@@ -3,6 +3,8 @@ package com.gusndem.gta5tools.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -42,6 +46,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -243,8 +250,11 @@ internal fun ModelViewerOverlay(
     val glView = remember { ModelGlView(context) }
     val archiveEntry = state.entry
     val previewOnly = archiveEntry == null || state.fileKind == ModelFileKind.YDR
+    var showInfo by remember(state.model) { mutableStateOf(false) }
 
     BackHandler(onBack = onClose)
+
+    if (showInfo) ModelInfoDialog(state, en) { showInfo = false }
 
     DisposableEffect(state.model) {
         glView.onResume()
@@ -282,6 +292,9 @@ internal fun ModelViewerOverlay(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                TextButton(onClick = { showInfo = true }, modifier = Modifier.testTag("model_info_button")) {
+                    Text("Info", color = Color.White)
                 }
             }
         }
@@ -371,4 +384,48 @@ internal fun ModelViewerOverlay(
             }
         }
     }
+}
+
+@Composable
+private fun ModelInfoDialog(state: ModelViewerState, en: Boolean, onClose: () -> Unit) {
+    val m = state.model
+    fun mib(bytes: Long) = String.format(java.util.Locale.US, "%.2f MiB", bytes / (1024.0 * 1024.0))
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(tr(en, "Informasi model", "Model information")) },
+        text = {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(state.title, fontWeight = FontWeight.Medium)
+                Text(tr(en, "Format", "Format") + ": ${state.fileKind.name}")
+                Text(tr(en, "Sumber", "Source") + ": " +
+                    if (state.entry == null) tr(en, "File lepas", "Loose file") else "RPF")
+                Text(tr(en, "Bagian terlihat (awal)", "Visible parts (initial)") + ": ${m.visibleParts}")
+                Text(tr(en, "Bagian dimuat", "Loaded parts") + ": ${m.geometries.size}")
+                Text(tr(en, "Vertex preview", "Preview vertices") + ": ${m.previewVertexCount}")
+                Text(tr(en, "Segitiga preview", "Preview triangles") + ": ${m.previewTriangleCount}")
+                Text(tr(en, "Tekstur YTD terdeteksi", "Detected YTD textures") + ": ${m.ytdTextureCount}")
+                Text(tr(en, "Tekstur hasil decode", "Decoded textures") + ": ${m.textures.size}")
+                if (state.fileKind == ModelFileKind.YDR && state.entry != null) {
+                    Text(tr(en, "YTD tambahan diperiksa", "Additional YTDs checked") + ": ${m.sharedYtdScanned}")
+                    Text(tr(en, "YTD tambahan cocok", "Matching additional YTDs") + ": ${m.sharedYtdMatched}")
+                }
+                HorizontalDivider()
+                Text(tr(en, "Data geometri", "Geometry data") + ": ${mib(m.previewGeometryBytes)}")
+                Text(tr(en, "Data piksel ARGB", "ARGB pixel data") + ": ${mib(m.previewTextureBytes)}")
+                Text(tr(en, "Ukuran data preview, bukan total RAM/VRAM.", "Preview data size, not total RAM/VRAM."),
+                    style = MaterialTheme.typography.bodySmall)
+                Text(tr(en, "Hitungan mencakup varian yang dimuat dan geometri tambahan preview.",
+                    "Counts include loaded variants and generated preview geometry."),
+                    style = MaterialTheme.typography.bodySmall)
+                if (m.missingTextures.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(tr(en, "Tekstur tidak tersedia", "Unavailable textures") + ": ${m.missingTextures.size}")
+                    m.missingTextures.take(30).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (m.missingTextures.size > 30) Text("… +${m.missingTextures.size - 30}")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("OK") } }
+    )
 }

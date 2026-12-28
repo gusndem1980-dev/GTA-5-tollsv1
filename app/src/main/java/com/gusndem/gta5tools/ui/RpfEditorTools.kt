@@ -10,6 +10,7 @@ import com.gusndem.gta5tools.rpfeditor.Dds
 import com.gusndem.gta5tools.rpfeditor.DdsTexture
 import com.gusndem.gta5tools.rpfeditor.ModelFileKind
 import com.gusndem.gta5tools.rpfeditor.ModelPreviewInput
+import com.gusndem.gta5tools.rpfeditor.ModelTextureResolver
 import com.gusndem.gta5tools.rpfeditor.Pso
 import com.gusndem.gta5tools.rpfeditor.Rpf7Archive
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
@@ -1202,8 +1203,39 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
 
             val paintRgb = paintCombos.firstOrNull()?.let { intArrayOf(it[0], it[1]) }
             val wheelRgb = paintCombos.firstOrNull()?.getOrElse(2) { -1 } ?: -1
+            // Inspect additional dictionaries only if a shader references a
+            // missing diffuse texture. Candidates are lazy and share M1's budget.
+            val sharedResolver: ((Set<String>) -> ModelTextureResolver.Result<YtdFile>)? =
+                if (budget == null) null else { wanted ->
+                    val candidates = mutableListOf<ModelTextureResolver.Candidate>()
+                    fun addCandidates(arch: Rpf7Archive, source: File?,
+                                      staged: Map<String, File>, level: Int) {
+                        for (ye in arch.entries) {
+                            if (ye.kind != RpfEntryKind.RESOURCE || ye.encrypted ||
+                                !ye.name.endsWith(".ytd", true)) continue
+                            val sameDir = level == 0 && ye.path == entry.path
+                            // Already tried all named companions in the M1 path.
+                            if (sameDir && pairNames.any { it.equals(ye.name, true) }) continue
+                            val scope = if (sameDir) 0 else level + 1
+                            candidates.add(ModelTextureResolver.Candidate(
+                                ye.name, scope, "$level:${ye.displayPath}"
+                            ) { limit ->
+                                readEntryFrom(source, ye, staged[ye.displayPath], limit.toLong())
+                            })
+                        }
+                    }
+                    if (archiveSnap != null) addCandidates(archiveSnap, nestedSource, currentStaged, 0)
+                    for ((index, lvl) in levelSnaps.asReversed().withIndex())
+                        addCandidates(lvl.first, lvl.second, lvl.third, index + 1)
+                    ModelTextureResolver.scan(candidates, wanted, budget,
+                        parse = { YtdFile.parse(it) },
+                        names = { doc -> doc.textures.filter {
+                            TexCodec.canDecode(it.format) && it.width > 0 && it.height > 0
+                        }.map { it.name } }
+                    )
+                }
             val model = YftModel.parse(modelBytes, ytdBytesList, paintRgb, wheelScales, wheelRgb,
-                fileKind = kind)
+                fileKind = kind, sharedTextures = sharedResolver)
             onUi {
                 progress = null
                 modelViewer = ModelViewerState(

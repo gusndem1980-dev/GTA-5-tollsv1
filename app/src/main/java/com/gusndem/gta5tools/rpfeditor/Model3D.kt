@@ -107,8 +107,18 @@ internal class VehicleModel(
     // (ped: satu varian per komponen, bukan semua varian
     // yang dimuat untuk tombol Baju).
     val visibleParts: Int = 0,
-    val ytdTextureCount: Int = 0
-)
+    val ytdTextureCount: Int = 0,
+    val sharedYtdScanned: Int = 0,
+    val sharedYtdMatched: Int = 0
+) {
+    // Includes generated geometry and loaded outfit variants, not just visible parts.
+    val previewVertexCount: Long get() = geometries.sumOf { it.vertices.size.toLong() / 8 }
+    val previewTriangleCount: Long get() = geometries.sumOf { it.indices.size.toLong() / 3 }
+    val previewGeometryBytes: Long get() = geometries.sumOf {
+        it.vertices.size.toLong() * 4 + it.indices.size.toLong() * 2
+    }
+    val previewTextureBytes: Long get() = textures.values.sumOf { it.argb.size.toLong() * 4 }
+}
 
 internal object YftModel {
     private fun f32(r: BinReader, off: Int): Float =
@@ -127,7 +137,8 @@ internal object YftModel {
         // Warna roda dari carvariations (indeks ke-4).
         wheelColorRgb: Int = -1,
         fileKind: ModelFileKind? = null,
-        boundedPreview: Boolean = false
+        boundedPreview: Boolean = false,
+        sharedTextures: ((Set<String>) -> ModelTextureResolver.Result<YtdFile>)? = null
     ): VehicleModel {
         // Keep the bounded-preview contract even for callers outside the UI.
         if (boundedPreview || fileKind == ModelFileKind.YDR) {
@@ -451,6 +462,34 @@ internal object YftModel {
             }
         }
         for (emb in embedded) presentNames.add(emb.name.lowercase())
+        var sharedScanned = 0
+        var sharedMatched = 0
+        // Static props use the first shader texture except the plate shader.
+        // Keep existing vehicle/ped texture discovery and appearance.
+        val propTextureNames = if (kind == ModelFileKind.YDR) {
+            shadersPerDrawable.flatten().mapNotNull { sh ->
+                (if (sh.hash == 0x8A7A2BEF.toInt()) sh.texNames.getOrNull(1)
+                    ?: sh.texNames.firstOrNull() else sh.texNames.firstOrNull())
+                    ?.takeUnless { isNonDiffuse(it) }?.let(ModelTextureResolver::key)
+            }.toSet()
+        } else emptySet()
+        if (sharedTextures != null && propTextureNames.isNotEmpty()) {
+            val usable = linkedSetOf<String>()
+            for (doc in ytdDocs) for (tex in doc.textures) {
+                if (TexCodec.canDecode(tex.format) && tex.width > 0 && tex.height > 0)
+                    usable.add(ModelTextureResolver.key(tex.name))
+            }
+            for (emb in embedded) usable.add(ModelTextureResolver.key(emb.name))
+            val wanted = propTextureNames - usable
+            if (wanted.isNotEmpty()) {
+                val found = sharedTextures(wanted)
+                sharedScanned = found.scanned
+                sharedMatched = found.matched
+                ytdDocs.addAll(found.documents)
+                for (doc in found.documents) for (tex in doc.textures)
+                    presentNames.add(tex.name.lowercase())
+            }
+        }
         fun present(n: String): Boolean =
             n.lowercase() in presentNames
         val totalTex = presentNames.size
@@ -486,6 +525,7 @@ internal object YftModel {
         // penuh. Batas ukuran v0.8.9 tetap berlaku.
         fun skipTexture(n: String): Boolean {
             val l = n.lowercase()
+            if (kind == ModelFileKind.YDR && ModelTextureResolver.key(n) !in propTextureNames) return true
             if (isLiveryName(l)) return false
             if (l.contains("tyrewall") ||
                 l.contains("tire_wall") ||
@@ -1340,7 +1380,9 @@ internal object YftModel {
             visibleParts = if (isYdd) {
                 geometries.count { it.pedVariant == 0 }
             } else geometries.size,
-            ytdTextureCount = ytdTexTotal
+            ytdTextureCount = ytdTexTotal,
+            sharedYtdScanned = sharedScanned,
+            sharedYtdMatched = sharedMatched
         )
     }
 
@@ -1850,6 +1892,9 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
             // yang membuat kaca putih pekat di v0.7.96.
             GLES20.glFrontFace(GLES20.GL_CCW)
             GLES20.glCullFace(GLES20.GL_BACK)
+            // New EGL context: old object IDs are not valid.
+            vbos.clear(); ibos.clear(); texIds.clear()
+            pedTexVariants = emptyMap()
             program = buildProgram()
             uploadedFor = null
             upload()
@@ -1889,6 +1934,18 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                 GLES20.glDeleteTextures(texIds.size, texIds.values.toIntArray(), 0)
                 texIds.clear()
             }
+            // Reuse one scratch buffer: GLES copies the bytes during upload.
+            val maxTextureBytes = m.textures.values.maxOfOrNull { it.argb.size * 4 } ?: 0
+            val maxMeshBytes = m.geometries.maxOfOrNull {
+                maxOf(it.vertices.size * 4, it.indices.size * 2)
+            } ?: 0
+            val scratch = ByteBuffer.allocateDirect(maxOf(1, maxTextureBytes, maxMeshBytes))
+                .order(ByteOrder.nativeOrder())
+            val maxAniso = FloatArray(1)
+            if (GLES20.glGetString(GLES20.GL_EXTENSIONS)?.split(' ')
+                    ?.contains("GL_EXT_texture_filter_anisotropic") == true) {
+                GLES20.glGetFloatv(0x84FF, maxAniso, 0)
+            }
             for ((key, tex) in m.textures) {
                 val ids = IntArray(1)
                 GLES20.glGenTextures(1, ids, 0)
@@ -1907,16 +1964,11 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                 // v0.8.9: anisotropic filtering supaya
                 // tulisan livery tetap tajam saat permukaan
                 // miring terhadap kamera.
-                try {
-                    val maxAniso = FloatArray(1)
-                    GLES20.glGetFloatv(0x84FF, maxAniso, 0)
-                    if (maxAniso[0] > 1f) {
-                        GLES20.glTexParameterf(
-                            GLES20.GL_TEXTURE_2D, 0x84FE,
-                            minOf(8f, maxAniso[0])
-                        )
-                    }
-                } catch (_: Throwable) { }
+                if (maxAniso[0] > 1f) {
+                    GLES20.glTexParameterf(
+                        GLES20.GL_TEXTURE_2D, 0x84FE, minOf(8f, maxAniso[0])
+                    )
+                }
                 GLES20.glTexParameteri(
                     GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
                     if (pot) GLES20.GL_REPEAT
@@ -1931,16 +1983,15 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                 // Bitmap: Bitmap Android premultiply alpha,
                 // sehingga alpha livery (masker cat) hilang dan
                 // bodi tampil merah polos (screenshot v0.7.89).
-                val rgba = ByteBuffer
-                    .allocateDirect(tex.argb.size * 4)
-                    .order(ByteOrder.nativeOrder())
+                val rgba = scratch
+                rgba.clear()
                 for (px in tex.argb) {
                     rgba.put(((px ushr 16) and 0xFF).toByte())
                     rgba.put(((px ushr 8) and 0xFF).toByte())
                     rgba.put((px and 0xFF).toByte())
                     rgba.put(((px ushr 24) and 0xFF).toByte())
                 }
-                rgba.position(0)
+                rgba.flip()
                 GLES20.glTexImage2D(
                     GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
                     tex.width, tex.height, 0, GLES20.GL_RGBA,
@@ -1962,10 +2013,9 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                 .groupBy({ it.first }, { it.second })
                 .mapValues { it.value.sorted() }
             for (geom in m.geometries) {
-                val vb: FloatBuffer = ByteBuffer
-                    .allocateDirect(geom.vertices.size * 4)
-                    .order(ByteOrder.nativeOrder()).asFloatBuffer()
-                vb.put(geom.vertices).position(0)
+                scratch.clear()
+                val vb: FloatBuffer = scratch.asFloatBuffer()
+                vb.put(geom.vertices).flip()
                 val vId = IntArray(1)
                 GLES20.glGenBuffers(1, vId, 0)
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vId[0])
@@ -1974,10 +2024,9 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                     GLES20.GL_STATIC_DRAW
                 )
                 vbos.add(vId[0])
-                val ib: ShortBuffer = ByteBuffer
-                    .allocateDirect(geom.indices.size * 2)
-                    .order(ByteOrder.nativeOrder()).asShortBuffer()
-                ib.put(geom.indices).position(0)
+                scratch.clear()
+                val ib: ShortBuffer = scratch.asShortBuffer()
+                ib.put(geom.indices).flip()
                 val iId = IntArray(1)
                 GLES20.glGenBuffers(1, iId, 0)
                 GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, iId[0])
