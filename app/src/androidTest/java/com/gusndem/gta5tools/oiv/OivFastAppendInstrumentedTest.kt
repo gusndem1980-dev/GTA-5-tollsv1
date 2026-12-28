@@ -58,6 +58,29 @@ class OivFastAppendInstrumentedTest {
             fast.restore(plan, "active")
             assertArrayEquals(before, archive.readBytes())
 
+            // Stack two independent backups for the same entry. Restore B must
+            // expose A, not the original; restoring A first must refuse all writes.
+            fast.apply(plan)
+            val firstLayer = archive.readBytes()
+            val secondHome = File(root, "backup-b").apply { mkdirs() }
+            val secondStage = File(secondHome, "fast-payloads").apply { mkdirs() }
+            val secondPayload = File(secondStage, "payload-0.bin").apply { writeText("third payload (mod B)") }
+            val secondFast = OivFastAppend(context.contentResolver, secondHome)
+            val secondPlan = secondFast.prepare("test.rpf", Uri.fromFile(archive), listOf(action),
+                mapOf(action to secondPayload)) { entries, path -> entries.singleOrNull { it.displayPath == path } }
+            secondFast.apply(secondPlan)
+            assertArrayEquals(secondPayload.readBytes(), extract("data/original.txt"))
+            val secondLayer = archive.readBytes()
+            try { fast.restore(plan, "active"); fail("Older layer was restored out of order") }
+            catch (_: IllegalArgumentException) { }
+            assertArrayEquals(secondLayer, archive.readBytes())
+            secondStage.deleteRecursively()
+            secondFast.restore(secondPlan, "active")
+            assertArrayEquals(firstLayer, archive.readBytes())
+            assertArrayEquals(payload.readBytes(), extract("data/original.txt"))
+            fast.restore(plan, "active")
+            assertArrayEquals(before, archive.readBytes())
+
             // Simulate killed process after only a prefix of the new payload was written.
             val slot = plan.getJSONArray("slots").getJSONObject(0)
             RandomAccessFile(archive, "rw").use {

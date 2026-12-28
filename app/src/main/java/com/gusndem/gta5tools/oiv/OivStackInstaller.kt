@@ -1,0 +1,233 @@
+package com.gusndem.gta5tools.oiv
+
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.DocumentsContract as Docs
+import android.system.Os
+import android.system.OsConstants
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * One durable transaction per package. The only writable/restoreable layer is the newest.
+ * Legacy backup is read in place as the oldest layer, never migrated or overwritten.
+ */
+internal class OivStackInstaller(
+    private val resolver: ContentResolver,
+    private val root: File,
+    private val legacyHome: File
+) {
+    companion object {
+        private val lock = Any()
+        private val idPattern = Regex("txn-[0-9]{20}-[a-f0-9-]{36}")
+    }
+
+    data class Item(val id: String, val title: String, val mode: String,
+                    val active: Boolean, val readable: Boolean, val archivePaths: Set<String>,
+                    val actionCount: Int)
+    data class InstallResult(val count: Int, val mode: String, val overlaps: Int,
+                             val possibleConflicts: Int, val forcedFull: Boolean)
+
+    private data class Record(val id: String, val dir: File?, val engine: OivInstaller,
+                              val journal: JSONObject?, val meta: JSONObject?, val active: Boolean) {
+        fun targets(): List<JSONObject> {
+            val array = requireNotNull(journal) { "Unreadable OIV journal" }.getJSONArray("targets")
+            require(array.length() > 0) { "Empty OIV journal" }
+            return (0 until array.length()).map { array.getJSONObject(it) }
+        }
+        fun title(): String = journal?.optString("title")?.takeIf { it.isNotBlank() }
+            ?: meta?.optString("title")?.takeIf { it.isNotBlank() } ?: id
+        fun mode(): String = when {
+            engine.hasNestedFastBackup -> "fast-nested"
+            engine.hasFastBackup -> "fast"
+            engine.hasModifiedBackup -> "modified"
+            journal != null -> "full"
+            else -> "unknown"
+        }
+    }
+
+    private fun readJson(file: File): JSONObject? =
+        if (!file.isFile) null else runCatching { JSONObject(file.readText()) }.getOrNull()
+
+    private fun validActive(journal: JSONObject?): Boolean =
+        journal != null && runCatching {
+            val targets = journal.getJSONArray("targets")
+            targets.length() > 0 && when (journal.optString("mode", "full")) {
+                "fast" -> journal.optString("phase") == "active"
+                "full", "modified" -> true
+                else -> false
+            }
+        }.getOrDefault(false)
+
+    private fun directories(): List<File> =
+        if (!root.exists()) emptyList() else requireNotNull(root.listFiles()) { "Cannot read OIV stack" }
+            .filter { it.isDirectory && idPattern.matches(it.name) }.sortedBy { it.name }
+
+    /** A missing journal after staging/restore is safe to ignore; an active missing journal is not. */
+    private fun records(): List<Record> = buildList {
+        val legacyJournal = File(legacyHome, "transaction.json")
+        if (legacyJournal.isFile) {
+            val j = readJson(legacyJournal)
+            // Old safe-mode installs have no durable completion marker. Recover them first.
+            val active = validActive(j) && j?.optString("mode") == "fast"
+            add(Record("legacy", null, OivInstaller(resolver, legacyHome), j, null, active))
+        }
+        for (dir in directories()) {
+            val metaFile = File(dir, "entry.json")
+            val home = File(dir, "backup")
+            val journalFile = File(home, "transaction.json")
+            val meta = readJson(metaFile)
+            val j = readJson(journalFile)
+            val phase = meta?.optString("state") ?: ""
+            if (!journalFile.exists() && (phase == "installing" || phase == "restoring" ||
+                    (!metaFile.exists() && !home.exists()))) continue
+            val active = phase == "active" && validActive(j)
+            add(Record(dir.name, dir, OivInstaller(resolver, home), j, meta, active))
+        }
+    }
+
+    fun items(): List<Item> = synchronized(lock) {
+        records().map { r ->
+            val paths = runCatching { r.targets().map { it.getString("path") }.toSet() }.getOrDefault(emptySet())
+            Item(r.id, r.title(), r.mode(), r.active, r.journal != null && paths.isNotEmpty(),
+                paths, r.meta?.optInt("actionCount", 0) ?: 0)
+        }
+    }
+
+    private fun syncDirectory(dir: File) {
+        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY, 0)
+        try { Os.fsync(fd) } finally { Os.close(fd) }
+    }
+
+    private fun writeMeta(dir: File, meta: JSONObject) {
+        val tmp = File(dir, "entry.tmp")
+        FileOutputStream(tmp).use { out ->
+            out.write(meta.toString().toByteArray(Charsets.UTF_8)); out.fd.sync()
+        }
+        Os.rename(tmp.absolutePath, File(dir, "entry.json").absolutePath)
+        syncDirectory(dir)
+    }
+
+    private fun treeKey(uri: Uri): String = "${uri.authority}\u0000${Docs.getTreeDocumentId(uri)}"
+    private fun documentKey(uri: Uri): String = "${uri.authority}\u0000${Docs.getDocumentId(uri)}"
+    private fun key(row: JSONObject): String = documentKey(Uri.parse(row.getString("uri")))
+
+    private fun checkRoot(tree: Uri, entries: List<Record>) {
+        val requested = treeKey(tree)
+        for (entry in entries) {
+            require(entry.journal != null) { "Unreadable backup journal; recover it before installing" }
+            for (row in entry.targets()) {
+                require(treeKey(Uri.parse(row.getString("uri"))) == requested) {
+                    "Use the same game root as the installed OIV packages"
+                }
+            }
+        }
+    }
+
+    fun validateRoot(tree: Uri) = synchronized(lock) { checkRoot(tree, records()) }
+
+    private fun actionKey(action: OivPackage.Action, archive: Uri): String =
+        documentKey(archive) + "\u0000" + (action.archives.drop(1) + action.target)
+            .joinToString("\u0000") { OivStackPolicy.normalizedPath(it) }
+
+    private fun nextDirectory(): File {
+        if (!root.exists()) {
+            require(root.mkdirs())
+            root.parentFile?.let(::syncDirectory)
+        }
+        val last = directories().lastOrNull()?.name?.removePrefix("txn-")?.substringBefore("-")?.toLong() ?: 0L
+        require(last < Long.MAX_VALUE)
+        val dir = File(root, String.format(Locale.ROOT, "txn-%020d-%s", last + 1L, UUID.randomUUID()))
+        require(dir.mkdir()) { "Cannot create OIV backup directory" }
+        syncDirectory(root)
+        return dir
+    }
+
+    fun install(packageFile: File, tree: Uri, fast: Boolean, modifiedOnly: Boolean,
+                onProgress: (String) -> Unit): InstallResult = synchronized(lock) {
+        val prior = records()
+        require(prior.all { it.active }) { "Recover the last pending/legacy backup before installing another OIV" }
+        checkRoot(tree, prior)
+        val pack = OivPackage.read(packageFile)
+        require(pack.actions.isNotEmpty() && pack.unsupported.isEmpty()) { "Package contains unsupported operations" }
+        val resolverEngine = OivInstaller(resolver, legacyHome)
+        val resolved = resolverEngine.resolveArchiveUris(pack, tree)
+        val incoming = resolved.values.map(::documentKey).toSet()
+        val layers = prior.map { r -> OivStackPolicy.Layer(r.id, r.targets().map(::key).toSet()) }
+        val owners = OivStackPolicy.latestOwners(layers)
+        val overlap = OivStackPolicy.overlapping(incoming, layers)
+        // Only latest owner of an overlapping document can describe its installed state.
+        for (archive in overlap) {
+            val owner = prior.single { it.id == owners.getValue(archive) }
+            onProgress("Checking installed archive from ${owner.title()}")
+            owner.engine.verifyInstalledTarget(owner.targets().single { key(it) == archive })
+        }
+        val actionKeys = pack.actions.map { actionKey(it, resolved.getValue(it.archives.first())) }.toSet()
+        val priorActions = prior.flatMap { record ->
+            val arr = record.meta?.optJSONArray("actionKeys")
+            if (arr == null) emptyList() else (0 until arr.length()).map { arr.getString(it) }
+        }.toSet()
+        val conflicts = actionKeys.intersect(priorActions).size
+        if (overlap.isNotEmpty()) onProgress("Shared RPF: ${overlap.size}; latest mod takes precedence (LIFO restore)")
+        val allowModified = OivStackPolicy.allowFileOnlyRestore(overlap)
+        val forcedFull = modifiedOnly && !fast && !allowModified
+        if (forcedFull) onProgress("Using full backup to preserve earlier mod's exact RPF state")
+        val dir = nextDirectory()
+        val meta = JSONObject().put("title", pack.title).put("state", "installing")
+            .put("root", tree.toString()).put("actionCount", pack.actions.size)
+            .put("actionKeys", JSONArray(actionKeys.toList()))
+        writeMeta(dir, meta)
+        val engine = OivInstaller(resolver, File(dir, "backup"))
+        try {
+            val count = if (fast) engine.installFast(packageFile, tree, onProgress,
+                fallbackModifiedOnly = allowModified)
+            else engine.install(packageFile, tree, modifiedOnly && allowModified, onProgress)
+            require(engine.hasBackup) { "Installer returned without a recovery journal" }
+            writeMeta(dir, meta.put("state", "active"))
+            val mode = when {
+                engine.hasNestedFastBackup -> "fast-nested"
+                engine.hasFastBackup -> "fast"
+                engine.hasModifiedBackup -> "modified"
+                else -> "full"
+            }
+            InstallResult(count, mode, overlap.size, conflicts, forcedFull || (fast && mode == "full" && !allowModified))
+        } catch (failure: Exception) {
+            // No journal means the underlying engine never wrote or already rolled back.
+            // With a journal preserve the whole package directory for explicit recovery.
+            if (!engine.hasBackup) {
+                dir.deleteRecursively()
+                syncDirectory(root)
+            }
+            throw failure
+        }
+    }
+
+    fun restoreLatest(id: String, onProgress: (String) -> Unit): Item = synchronized(lock) {
+        val entry = records().lastOrNull() ?: error("No installed OIV")
+        require(entry.id == id) { "Restore the latest package first" }
+        require(entry.journal != null) { "Unreadable recovery journal; do not clear app data" }
+        val item = Item(entry.id, entry.title(), entry.mode(), entry.active, true,
+            entry.targets().map { it.getString("path") }.toSet(), entry.meta?.optInt("actionCount") ?: 0)
+        if (entry.dir != null) {
+            val meta = entry.meta ?: JSONObject().put("title", entry.title())
+            writeMeta(entry.dir, meta.put("state", "restoring"))
+        }
+        entry.engine.restore(onProgress)
+        require(!entry.engine.hasBackup) { "Restore did not clear the package journal" }
+        entry.dir?.let { dir ->
+            dir.deleteRecursively()
+            syncDirectory(root)
+        }
+        item
+    }
+
+    fun export(id: String, uri: Uri, onProgress: (String) -> Unit): Int = synchronized(lock) {
+        val entry = records().singleOrNull { it.id == id } ?: error("Backup no longer available")
+        require(entry.journal != null) { "Unreadable backup journal" }
+        entry.engine.exportBackup(uri, onProgress)
+    }
+}

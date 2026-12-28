@@ -38,9 +38,11 @@ class OivActivity : ComponentActivity() {
     }
 }
 
-class OivViewModel(application: Application) : AndroidViewModel(application) {
+internal class OivViewModel(application: Application) : AndroidViewModel(application) {
     private val resolver = application.contentResolver
-    private val installer = OivInstaller(resolver, File(application.filesDir, "oiv-backup"))
+    private val installer = OivStackInstaller(resolver, File(application.filesDir, "oiv-stack"),
+        File(application.filesDir, "oiv-backup"))
+    private val initialStack = runCatching { installer.items() }
     private var selected: File? = null
     var pack by mutableStateOf<OivPackage?>(null)
         private set
@@ -48,31 +50,30 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var busy by mutableStateOf(false)
         private set
-    var status by mutableStateOf("")
+    var status by mutableStateOf(initialStack.exceptionOrNull()?.let {
+        "Cannot read OIV stack: ${it.message}; keep app data and restart"
+    } ?: "")
         private set
-    var hasBackup by mutableStateOf(installer.hasBackup)
+    var installedPackages by mutableStateOf(initialStack.getOrDefault(emptyList()))
         private set
-
+    var stackReadable by mutableStateOf(initialStack.isSuccess)
+        private set
+    val canInstall: Boolean get() = stackReadable && installedPackages.all { it.active }
     var modifiedOnly by mutableStateOf(false)
-        private set
-    var hasModifiedBackup by mutableStateOf(installer.hasModifiedBackup)
-        private set
-    var hasFastBackup by mutableStateOf(installer.hasFastBackup)
-        private set
-    var hasNestedFastBackup by mutableStateOf(installer.hasNestedFastBackup)
         private set
     var fastInstall by mutableStateOf(false)
         private set
+    private var pendingExportId: String? = null
 
     fun chooseBackupMode(modified: Boolean) {
-        if (!busy && !hasBackup) {
+        if (!busy && canInstall) {
             fastInstall = false
             modifiedOnly = modified
         }
     }
 
     fun chooseFastInstall() {
-        if (!busy && !hasBackup) {
+        if (!busy && canInstall) {
             fastInstall = true
             modifiedOnly = true
         }
@@ -104,58 +105,75 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
     fun selectFolder(uri: Uri) {
         if (busy) return
         try {
+            installer.validateRoot(uri)
             resolver.takePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             tree = uri
             status = ""
         } catch (e: Exception) {
-            status = "Cannot persist folder access: ${e.message}"
+            status = "Cannot select game folder: ${e.message}"
         }
     }
 
     fun install() {
         val file = selected ?: return
         val folder = tree ?: return
-        if (busy || hasBackup || pack?.unsupported?.isNotEmpty() != false) return
+        if (busy || !canInstall || pack?.unsupported?.isNotEmpty() != false) return
         val mode = modifiedOnly
         val fast = fastInstall
         runTask {
             val start = android.os.SystemClock.elapsedRealtime()
-            val count = if (fast) installer.installFast(file, folder, ::progress)
-                else installer.install(file, folder, mode, ::progress)
-            val seconds = (android.os.SystemClock.elapsedRealtime() - start) / 1000.0
-            val duration = String.format(java.util.Locale.US, "%.2f s", seconds)
-            when {
-                installer.hasNestedFastBackup -> "Fast nested install: $count operation(s) in $duration. Parent RPF not rebuilt."
-                installer.hasFastBackup -> "Fast install: $count operation(s) in $duration. Original files backed up."
-                fast -> "Safe rebuild fallback: $count operation(s) in $duration. Modified-files backup retained."
-                mode -> "Installed $count operation(s) in $duration. Modified-files backup retained."
+            val result = installer.install(file, folder, fast, mode, ::progress)
+            val duration = String.format(java.util.Locale.US, "%.2f s",
+                (android.os.SystemClock.elapsedRealtime() - start) / 1000.0)
+            val count = result.count
+            val message = when (result.mode) {
+                "fast-nested" -> "Fast nested install: $count operation(s) in $duration. Parent RPF not rebuilt."
+                "fast" -> "Fast install: $count operation(s) in $duration. Original files backed up."
+                "modified" -> "Installed $count operation(s) in $duration. Modified-files backup retained."
                 else -> "Installed $count operation(s) in $duration. Full archive backup retained."
             }
+            val notes = buildList {
+                if (fast && result.mode !in setOf("fast", "fast-nested")) add("Safe rebuild fallback.")
+                if (result.overlaps > 0) add("Shared RPF: ${result.overlaps}. Restore latest first.")
+                if (result.possibleConflicts > 0) add("Possible matching targets: ${result.possibleConflicts}. Latest mod takes precedence.")
+                if (result.forcedFull) add("Full backup required to preserve earlier mods.")
+            }
+            withContext(Dispatchers.Main) {
+                selected?.delete()
+                selected = null
+                pack = null
+            }
+            (listOf(message) + notes).joinToString(" ")
         }
     }
 
-    fun restore() {
-        if (busy || !hasBackup) return
+    fun restore(id: String) {
+        if (busy || !stackReadable || installedPackages.lastOrNull()?.id != id ||
+            installedPackages.lastOrNull()?.readable != true) return
         runTask {
-            val modified = installer.hasModifiedBackup
-            val fast = installer.hasFastBackup
             val start = android.os.SystemClock.elapsedRealtime()
-            installer.restore(::progress)
-            val duration = String.format(java.util.Locale.US, "%.2f s", (android.os.SystemClock.elapsedRealtime() - start) / 1000.0)
-            if (fast) "Fast restore verified in $duration. Original TOC and length restored."
-            else if (modified) "Original entries restored and verified in rebuilt archives."
-            else "Original RPF archives restored and verified."
+            val restored = installer.restoreLatest(id, ::progress)
+            val duration = String.format(java.util.Locale.US, "%.2f s",
+                (android.os.SystemClock.elapsedRealtime() - start) / 1000.0)
+            val fast = restored.mode in setOf("fast", "fast-nested")
+            val label = if (fast) "Fast restore" else "Restore"
+            "$label verified in $duration: ${restored.title}. Previous state recovered."
         }
     }
 
-    fun exportBackup(uri: Uri) {
-        if (busy || !hasBackup) return
+    fun prepareExport(id: String): String {
+        pendingExportId = id
+        return "OIV-backup-${System.currentTimeMillis()}.zip"
+    }
+
+    fun exportBackup(uri: Uri?) {
+        val id = pendingExportId
+        pendingExportId = null
+        if (busy || !stackReadable || uri == null || id == null) return
         runTask {
-            val modified = installer.hasModifiedBackup
-            val count = installer.exportBackup(uri, ::progress)
-            val kind = if (modified) "original file(s) and restore manifest" else "original RPF(s)"
-            "Exported $count $kind. ZIP verified. Internal backup retained."
+            val count = installer.export(id, uri, ::progress)
+            "Exported $count original backup file(s). ZIP verified. Internal backup retained."
         }
     }
 
@@ -174,11 +192,15 @@ class OivViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 status = "Error: ${e.message ?: e.javaClass.simpleName}"
             } finally {
-                hasBackup = installer.hasBackup
-                hasModifiedBackup = installer.hasModifiedBackup
-                hasFastBackup = installer.hasFastBackup
-                hasNestedFastBackup = installer.hasNestedFastBackup
-                busy = false
+                try {
+                    installedPackages = withContext(Dispatchers.IO) { installer.items() }
+                    stackReadable = true
+                } catch (e: Exception) {
+                    stackReadable = false
+                    status = "Cannot refresh OIV stack: ${e.message}; restart app before continuing"
+                } finally {
+                    busy = false
+                }
             }
         }
     }
@@ -199,10 +221,10 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
         it?.let(model::selectFolder)
     }
     val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
-        it?.let(model::exportBackup)
+        model.exportBackup(it)
     }
     var confirm by remember { mutableStateOf(false) }
-    var confirmRestore by remember { mutableStateOf(false) }
+    var restoreId by remember { mutableStateOf<String?>(null) }
     val pack = model.pack
 
     BackHandler(enabled = model.busy) { }
@@ -242,7 +264,7 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                     Text(unsupported, color = MaterialTheme.colorScheme.error)
                 }
                 item {
-                    if (!model.hasBackup) {
+                    if (model.canInstall) {
                         Text(tr("Mode backup", "Backup mode"), style = MaterialTheme.typography.titleMedium)
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             RadioButton(selected = !model.modifiedOnly && !model.fastInstall, onClick = { model.chooseBackupMode(false) }, enabled = !model.busy)
@@ -269,42 +291,66 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                             }
                         }
                     }
+                    val previousPaths = model.installedPackages.flatMap { it.archivePaths }
+                        .map(OivStackPolicy::normalizedPath).toSet()
+                    val sharedPaths = pack.actions.map { OivStackPolicy.normalizedPath(it.archives.first()) }
+                        .toSet().intersect(previousPaths)
+                    if (sharedPaths.isNotEmpty()) Text(tr(
+                        "Kemungkinan berbagi ${sharedPaths.size} RPF dengan mod terpasang. Backup arsip penuh mungkin diperlukan.",
+                        "May share ${sharedPaths.size} RPF(s) with installed mods. Full archive backup may be required."),
+                        color = MaterialTheme.colorScheme.tertiary)
                     Button(onClick = { confirm = true },
-                        enabled = !model.busy && !model.hasBackup && model.tree != null &&
+                        enabled = !model.busy && model.canInstall && model.tree != null &&
                                 pack.actions.isNotEmpty() && pack.unsupported.isEmpty(),
                         modifier = Modifier.fillMaxWidth()) { Text(tr("Install dengan backup", "Install with backup")) }
                     if (pack.unsupported.isNotEmpty()) Text(tr("Instalasi diblokir agar paket tidak terpasang sebagian.",
                         "Installation blocked to avoid a partial package."), color = MaterialTheme.colorScheme.error)
                 }
             }
-            if (model.hasBackup) item {
-                Text(tr("Backup instalasi terakhir tersedia. Restore diperlukan sebelum memasang OIV lain.",
-                    "Last installation backup available. Restore it before installing another OIV."))
-                Text(when {
-                    model.hasNestedFastBackup -> "Mode: Fast Nested"
-                    model.hasFastBackup -> "Mode: Fast Append"
-                    model.hasModifiedBackup -> tr("Mode: file yang dimodifikasi", "Mode: modified files")
-                    else -> tr("Mode: arsip penuh", "Mode: full archive")
-                })
-                OutlinedButton(onClick = {
-                    val mode = if (model.hasFastBackup) "fast" else if (model.hasModifiedBackup) "modified" else "full"
-                    exportBackup.launch("OIV-$mode-backup-${System.currentTimeMillis()}.zip")
-                },
-                    enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
-                    Text(tr("Ekspor backup original (ZIP)", "Export original backup (ZIP)"))
+            if (model.installedPackages.isNotEmpty()) {
+                item {
+                    HorizontalDivider()
+                    Text(tr("Paket terpasang (${model.installedPackages.size})",
+                            "Installed packages (${model.installedPackages.size})"),
+                        style = MaterialTheme.typography.titleLarge)
+                    Text(tr("Backup terpisah per paket. Restore mulai dari paket terbaru. Target sama mengikuti mod terbaru.",
+                        "Separate backup per package. Restore newest first. Latest mod wins for matching targets."))
+                    if (!model.canInstall) Text(tr("Selesaikan pemulihan backup yang tertunda sebelum instal OIV lain.",
+                        "Recover the pending backup before installing another OIV."),
+                        color = MaterialTheme.colorScheme.error)
                 }
-                Text(if (model.hasModifiedBackup) tr("ZIP berisi file original, daftar perubahan, dan checksum; pemulihan manual.",
-                    "ZIP contains original files, change manifest and checksums; manual recovery.")
-                    else tr("ZIP berisi RPF asli dan checksum; untuk pemulihan manual.",
-                    "ZIP contains original RPFs and checksums for manual recovery."),
-                    style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { confirmRestore = true }, enabled = !model.busy,
-                    modifier = Modifier.fillMaxWidth()) {
-                    Text(when {
-                        model.hasFastBackup -> "Fast Restore"
-                        model.hasModifiedBackup -> tr("Restore file original", "Restore original files")
-                        else -> tr("Restore RPF original", "Restore original RPF")
-                    })
+                items(model.installedPackages.asReversed(), key = { it.id }) { installed ->
+                    val latest = installed.id == model.installedPackages.lastOrNull()?.id
+                    val mode = when (installed.mode) {
+                        "fast-nested" -> "Fast Nested"
+                        "fast" -> "Fast Append"
+                        "modified" -> tr("File yang dimodifikasi", "Modified files")
+                        "full" -> tr("Arsip penuh", "Full archive")
+                        else -> tr("Tidak diketahui", "Unknown")
+                    }
+                    Text(installed.title, style = MaterialTheme.typography.titleMedium)
+                    Text("Mode: $mode")
+                    if (installed.actionCount > 0) Text(tr("${installed.actionCount} operasi • ${installed.archivePaths.size} RPF",
+                        "${installed.actionCount} operations • ${installed.archivePaths.size} RPFs"),
+                        style = MaterialTheme.typography.bodySmall)
+                    if (!installed.active) Text(tr("Pemulihan diperlukan", "Recovery required"),
+                        color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(onClick = { exportBackup.launch(model.prepareExport(installed.id)) },
+                        enabled = !model.busy && model.stackReadable && installed.readable,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(tr("Ekspor backup (ZIP)", "Export backup (ZIP)"))
+                    }
+                    Text(tr("ZIP berisi data sebelum paket ini dipasang; pemulihan manual.",
+                        "ZIP contains data before this package was installed; manual recovery."),
+                        style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { restoreId = installed.id },
+                        enabled = !model.busy && model.stackReadable && latest && installed.readable,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(if (installed.mode in setOf("fast", "fast-nested")) "Fast Restore" else "Restore")
+                    }
+                    if (!latest) Text(tr("Restore paket yang lebih baru dahulu.", "Restore newer packages first."),
+                        style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
                 }
             }
             if (model.busy) item {
@@ -322,19 +368,22 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text(tr("Konfirmasi instalasi", "Confirm installation")) },
         text = { Text(if (model.fastInstall) tr(
-            "Mode cepat menambah data ke akhir RPF induk. Untuk target nested, hanya nested RPF yang direbuild. RPF induk dapat membesar sebesar hasil nested. Jika tidak kompatibel, gunakan rebuild file-only otomatis. Tutup game dan jangan edit arsip dengan tool lain.",
-            "Fast mode appends data to the parent RPF. For nested targets, only affected nested archives are rebuilt; the parent can grow by the rebuilt child size. Incompatible packages use automatic file-only rebuild. Close the game and do not edit the archive with another tool.")
+            "Mode cepat menambah data ke akhir RPF induk. Untuk target nested, hanya nested RPF yang direbuild. RPF induk dapat membesar sebesar hasil nested. Jika tidak kompatibel, fallback ke rebuild aman. Jika RPF dipakai mod lain, fallback memakai backup arsip penuh. Tutup game dan jangan edit arsip dengan tool lain.",
+            "Fast mode appends data to the parent RPF. For nested targets, only affected nested archives are rebuilt; the parent can grow by the rebuilt child size. Incompatible packages use safe rebuild. Shared RPFs require full archive backup on fallback. Close the game and do not edit the archive with another tool.")
         else if (model.modifiedOnly) tr(
-            "Mode ringan tetap memerlukan ruang sementara untuk RPF penuh dan pengujian restore. Setelah berhasil, hanya file original yang diubah dan daftar penambahan disimpan. Restore mungkin tidak identik secara biner. Tutup game.",
-            "File-only mode still needs temporary space for full archives and restore testing. After success, only modified originals and additions metadata remain. Restore may not be byte-identical. Close the game.")
+            "Mode ringan tetap memerlukan ruang sementara untuk RPF penuh dan pengujian restore. Setelah berhasil, hanya file original yang diubah dan daftar penambahan disimpan. Restore mungkin tidak identik secara biner. Jika RPF dipakai paket lain, backup arsip penuh diwajibkan. Tutup game.",
+            "File-only mode still needs temporary space for full archives and restore testing. After success, only modified originals and additions metadata remain. Restore may not be byte-identical. Shared RPFs require full archive backup. Close the game.")
         else tr("RPF asli pada folder terpilih akan diubah setelah semua hasil rebuild dan backup disiapkan. Pastikan game tertutup.",
             "Original archives in the selected folder will be changed only after all rebuilds and backups are staged. Ensure the game is closed.")) },
         confirmButton = { TextButton(onClick = { confirm = false; model.install() }) { Text("Install") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr("Batal", "Cancel")) } })
-    if (confirmRestore) AlertDialog(onDismissRequest = { confirmRestore = false },
-        title = { Text(tr("Restore backup?", "Restore backup?")) },
-        text = { Text(tr("Perubahan setelah instalasi akan diperiksa; arsip yang berbeda tidak ditimpa. Tutup game terlebih dahulu.",
-                         "Later changes are checked; modified archives will not be overwritten. Close the game first.")) },
-        confirmButton = { TextButton(onClick = { confirmRestore = false; model.restore() }) { Text("Restore") } },
-        dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text(tr("Batal", "Cancel")) } })
+    restoreId?.let { id ->
+        val title = model.installedPackages.firstOrNull { it.id == id }?.title ?: id
+        AlertDialog(onDismissRequest = { restoreId = null },
+            title = { Text("Restore: $title?") },
+            text = { Text(tr("Kembalikan kondisi sebelum paket ini dipasang. Paket lama tetap terpasang. Perubahan eksternal dapat memblokir restore. Tutup game.",
+                "Return to the state before this package was installed. Earlier packages remain installed. External changes may block restore. Close the game.")) },
+            confirmButton = { TextButton(onClick = { restoreId = null; model.restore(id) }) { Text("Restore") } },
+            dismissButton = { TextButton(onClick = { restoreId = null }) { Text(tr("Batal", "Cancel")) } })
+    }
 }

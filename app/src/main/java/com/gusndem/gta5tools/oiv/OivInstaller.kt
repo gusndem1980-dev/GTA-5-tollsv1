@@ -79,6 +79,22 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         return Docs.buildDocumentUriUsingTree(tree, id)
     }
 
+    /** Stack coordinator resolves the exact SAF documents and verifies the latest owner. */
+    internal fun resolveArchiveUris(pack: OivPackage, tree: Uri): Map<String, Uri> =
+        pack.actions.map { it.archives.first() }.distinct().associateWith { targetUri(tree, it) }
+
+    internal fun verifyInstalledTarget(row: JSONObject) {
+        val state = JSONObject(journal.readText())
+        if (state.optString("mode") == "fast") {
+            require(state.optString("phase") == "active") { "Fast transaction needs recovery first" }
+            OivFastAppend(resolver, home).preflight(row, "installed")
+        } else {
+            require(digest(Uri.parse(row.getString("uri"))) == row.getString("after")) {
+                "Installed archive changed outside OIV Installer: ${row.getString("path")}"
+            }
+        }
+    }
+
     private fun digest(input: InputStream): String = input.use {
         val md = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(512 * 1024)
@@ -189,6 +205,11 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         // Open the app-private directory read-only; Android's public SDK does not expose O_DIRECTORY.
         val dir = android.system.Os.open(home.absolutePath, android.system.OsConstants.O_RDONLY, 0)
         try { android.system.Os.fsync(dir) } finally { android.system.Os.close(dir) }
+        // The per-package backup directory itself must also survive a crash.
+        home.parentFile?.let { parent ->
+            val parentFd = android.system.Os.open(parent.absolutePath, android.system.OsConstants.O_RDONLY, 0)
+            try { android.system.Os.fsync(parentFd) } finally { android.system.Os.close(parentFd) }
+        }
     }
 
     fun install(packageFile: File, tree: Uri, onProgress: (String) -> Unit): Int =
@@ -199,7 +220,8 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
      * after touching an archive, recovery must finish or leave the journal intact.
      */
     @Synchronized
-    fun installFast(packageFile: File, tree: Uri, onProgress: (String) -> Unit): Int {
+    fun installFast(packageFile: File, tree: Uri, onProgress: (String) -> Unit,
+                    fallbackModifiedOnly: Boolean = true): Int {
         require(!hasBackup) { "Restore the existing backup before another install." }
         val pack = OivPackage.read(packageFile)
         require(pack.actions.isNotEmpty() && pack.unsupported.isEmpty()) { "Package contains unsupported operations" }
@@ -246,8 +268,9 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         } catch (unsupported: FastUnsupported) {
             if (hasBackup) throw unsupported
             require(home.deleteRecursively()) { "Cannot clean fast staging" }
-            onProgress("Fast unavailable (${unsupported.message}); using safe file-only rebuild")
-            return install(packageFile, tree, true, onProgress)
+            val fallback = if (fallbackModifiedOnly) "file-only" else "full archive"
+            onProgress("Fast unavailable (${unsupported.message}); using safe $fallback rebuild")
+            return install(packageFile, tree, fallbackModifiedOnly, onProgress)
         } catch (failure: Exception) {
             if (hasBackup) {
                 try { restore(onProgress) }

@@ -1,4 +1,4 @@
-# OIV Installer — experimental first implementation
+# OIV Installer — experimental
 
 A new dashboard tool, implemented independently against GTA 5 Tools' existing RPF7 reader/writer.
 It does not import StefanT's source, game assets, encryption keys, native hooks, or overlay.
@@ -9,7 +9,7 @@ It does not import StefanT's source, game assets, encryption keys, native hooks,
 3. Select **Full archive (recommended)**, **Modified files only**, or **Fast Install (experimental)**. Confirm. The app resolves exact archive paths (case-insensitive, x64 to android fallback only), extracts payloads to controlled temporary files, rebuilds nested archives from inside out, and validates the rebuilt RPF metadata.
 4. Safe modes stage full originals and rebuilt archives before the first write. Fast mode stages only replacement data/affected nested children and original changed entries; both use a durable recovery journal and verified writes.
 5. Export original backup to a new ZIP through the system save dialog. In full mode, contains only original top-level RPF archives under `originals/` (OIV-declared paths, which may differ from Android aliases) and `SHA256SUMS.txt`. The original SHA-256 hashes are checked while writing and the complete ZIP is read back and verified. Export does not alter the game or consume the internal backup. The ZIP is for manual recovery; importing it into the installer is not yet supported.
-6. Restore is available across app restarts with persistent SAF grants. It refuses to overwrite archives whose hashes do not match known transaction states.
+6. Restore is available across app restarts with persistent SAF grants. When multiple OIVs are installed, restore newest first. It refuses to overwrite archives whose hashes do not match known transaction states.
 
 ## Backup modes
 
@@ -36,12 +36,22 @@ It does not import StefanT's source, game assets, encryption keys, native hooks,
 - Trade-off: install time and growth now depend on the size of each rebuilt first-level child (not just the mod payload). Large children can take appreciable time and space. This avoids unsafe out-of-bounds nested pointers, in-place ancestor size changes and overlapping sibling ranges. A future fast-in-place optimization can be scoped to proven safe layouts. V1's direct path and old journals remain compatible.
 - A synthetic device test exercises two nested levels, add/replace in one child, a simultaneous top-level replace, original-only backups, and byte-identical parent restore after replacement staging is removed. CI compiles the main code; device/in-game validation of the instrumented test remains required.
 
+## V3 — multiple installed OIV packages (experimental)
+
+- Multiple sequential installations are allowed for the same game root, each with an independent private backup and durable transaction marker. The installed list survives restart; the game folder may need to be selected again. Restore is **LIFO (newest first)**; no out-of-order uninstall. A package restores the exact prior layer when sharing an RPF with earlier packages.
+- Actual shared archives are identified using SAF document IDs. The latest owner is verified before installing into the same archive. Matching declared target paths are reported as possible conflicts (case and x64/android aliases normalized). The newest package takes precedence where targets coincide. Path hints are conservative, not exhaustive nested alias resolution.
+- Fast append/nested install remains available on overlapping archives. If Fast is incompatible, the shared archive case uses a full-archive backup/rebuild instead of a potentially non-byte-identical file-only restore. Selecting modified-files-only with overlapping archives also uses full backup; this can need significantly more space and time. Disjoint packages retain the requested backup mode.
+- Export any package independently; the ZIP holds the state immediately **before that package**, potentially including previous mods, not necessarily a clean vanilla state. Automatic restore only uses the latest package's private backup. A pending or unreadable transaction blocks additional installs; keep app data and recover it first.
+- Existing single fast-mode active journals are recognized as the oldest layer without moving them. Legacy safe-mode journals lack durable completion state; restore them before adding another package. Old backups remain exportable. Never clear app data while packages remain installed.
+- Device verification target: install A, then B into the same RPF (including one matching entry), verify B in-game; export both independently; restart app; verify A restore is blocked; restore B and verify A, then restore A and verify original. Repeat with disjoint RPFs and safe fallback. Synthetic append instrumentation exercises two overlapping layers and verifies exact A/B/original bytes; unit tests cover latest owners, overlap and normalized conflict hints.
+- User-reported V2 nested device benchmark: three YTD operations installed in 0.89 s, restore 0.4 s, rounded archive size unchanged; in-game replacement observed. V3 performance and device behavior are not yet verified.
+
 ## Limits / testing
-- One active OIV installation backup at a time. Restore before installing a second package. Export the original backups before uninstalling or clearing app data. Private backups remain available for automatic Restore until restored.
+- Export backups before uninstalling or clearing app data. Private backups remain available for automatic Restore until restored.
 - Only add/replace within existing RPF7 NONE/OPEN archives (including nested archives). Add may create an internal file; replace requires an existing target. No entire RPF replacement, new top-level archive, direct loose-file operation, script, XML edit, text edit, delete, or multi-OIV wrapper workflow.
 - No automatic conversion of PC assets. Unsupported or encrypted entry targets fail closed. No game-specific overlay.
 - Safe rebuild and nested copy-on-write: temporary disk usage may exceed multiple times the affected archive size, and the RPF7 writer's format limits apply. The package/payload staging limit is 4 GiB. Preview shows declared targets, not a validated dry run; validation occurs during staging before original writes.
 - If the app terminates during a physical write, restore may refuse an unknown hash to avoid overwriting external changes. Keep the private backup; do not clear app data. A provider without seek/truncate support cannot be written safely.
 - JUnit parser tests cover nested paths, case-insensitive payload lookup, unsupported operations, path traversal, DTD, missing files and duplicate destinations. Export tests cover original bytes, checksum manifests, complete ZIP SHA-256, corruption, unsafe paths and duplicate paths. An Android instrumented synthetic RPF test covers nested restore, added directories, deterministic inverse and corrupted backup. Run it on a device/emulator; Android/SAF integration and in-game tests are mandatory before release. Test on disposable copies of game archives, not a live installation.
 - An interrupted or failed export may leave an incomplete ZIP in the selected destination; delete it and retry. Internal backups remain intact.
-- Future: transaction import, support multiple backups + conflict detection, ZIP containing OIV packages, XML/text operations, safe nested in-place optimization, multi-package support, compaction and performance benchmarks.
+- Future: transaction import, ZIP containing OIV packages, XML/text operations, safe nested in-place optimization, out-of-order uninstall (requires dependency-aware replay), compaction and performance benchmarks.
