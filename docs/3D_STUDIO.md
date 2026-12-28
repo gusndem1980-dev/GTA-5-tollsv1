@@ -29,6 +29,16 @@ Branch: `development/3d-studio`, based on released v1.1.0. Version/signing remai
 - New display settings are session-local, reset on opening another model. They do not modify model bytes, renderer texture decoding rules, archive writing or OIV. No mesh editing or exact game part names in M3.
 - Device gate: compare normal rendering with M2; select, highlight, isolate and clear a part; toggle wireframe and return to textured; verify camera presets, backgrounds, reset, pinch-to-drag, repeated reopen and outfit/livery controls. Test a large model and confirm no added initial wireframe allocations. Unit tests cover edge conversion/unsigned indices, invalid triangles, outfit-aware selection, wire memory bounds, camera presets.
 
+## M4 — linked companion YTD editing and safe preview reload
+
+- M3 device gate: user confirms all features operate normally.
+- RPF YFT/YDD/YDR may open an external, same-directory, named companion YTD directly from 3D Studio. If multiple named aliases exist, choose the dictionary explicitly. Only unique, unencrypted resource entries qualify. A highlighted part can prefill the search for its base texture name if present in the chosen dictionary; this is not proof that the part actually renders that specific dictionary (shared/embedded/variant textures may differ). Unmatched requests display the full dictionary with a notice.
+- Loose model preview and embedded YDR textures remain read-only. Arbitrary shared/parent dictionary editing is not exposed via the linked viewer.
+- The old decoded model is released before YTD editing. Retain only the root URI string, nested entry paths, model type/path, companion path and optional texture name. On close, discard confirmation remains mandatory for unsaved changes; successful saves are staged via the existing verified YTD writer. Export to a separate file does not clear the unsaved-to-RPF flag during a linked session.
+- Return automatically reopens the model using its exact path and *fresh* current TOC entry, after staging or completed auto-rebuild. Refresh the 3D list too. Block linked saves/return if identity changes, source becomes ambiguous, target/ancestor has pending deletion/rename, or automatic rebuild fails. Wait for running save/rebuild before closing. No new RPF write/rebuild algorithm, permissions, auto-save consent, or OIV change.
+- Model camera, inspection and color/livery/outfit selection reset upon reopening, avoiding model retention or stale geometry/texture indices. This is a full refresh, not a live incremental GPU texture update.
+- Device gate: save changed texture with auto-rebuild off (preview reflects staged bytes while RPF untouched until manual save); repeat with auto-rebuild accepted at top level and nested RPF; close without save and verify original/last saved texture; export separately and verify discard confirmation; test YDR external companion, multiple aliases, and missing companion. Verify YTD Editor standalone, normal RPF editing and OIV are unchanged. Unit tests verify path identity, fresh entry resolution, alias eligibility, pending-path checks and exact filter matching.
+
 ## Test gates
 - CI: JVM tests include input selection, extension/version validation, bounded reads, declared size checks, and a synthetic triangle YDR parse (including invalid index and wrong type). Instrumentation APK compilation is not runtime testing.
 - Device: open a known-good YFT and YDD from an RPF; verify previous behavior. Open a YDR embedded-texture prop and a YDR + named YTD from RPF. Open loose YDR alone and loose YFT/YDD with YTD using the picker. Check rotation/zoom, close and switch models repeatedly. Confirm no file length/hash changes in preview. Invalid/multiple model selection should fail without changing active archive state.
@@ -37,7 +47,7 @@ Branch: `development/3d-studio`, based on released v1.1.0. Version/signing remai
 ## Roadmap
 1. M1 — model inputs/YDR (user reports all device tests normal).
 2. M2 — bounded shared YTD fallback, preview upload buffer reuse and model information (CI passed; user approved continuation, with large YFT load stutter noted).
-3. M3 — part selection, wireframe, camera/background (implementation, device gate pending).
-4. M4 — safe integration with existing YTD editor and preview refresh.
+3. M3 — part selection, wireframe, camera/background (user reports all features working normally).
+4. M4 — safe integration with existing YTD editor and preview refresh (implementation; device gate pending).
 5. M5 — verified embedded YDR texture editing, if feasible.
 6. M6 — preview customization and final regression, version bump and release after approval.

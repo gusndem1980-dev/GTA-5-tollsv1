@@ -246,7 +246,7 @@ internal fun ModelViewerOverlay(
     controller: RpfEditorController,
     onExtractModel: (Rpf7Entry) -> Unit,
     onReplaceModel: (Rpf7Entry) -> Unit,
-    onEditPairYtd: (Rpf7Entry) -> Unit,
+    onEditPairYtd: (Rpf7Entry, String?) -> Unit,
     onClose: () -> Unit
 ) {
     val en = controller.isEnglish
@@ -257,6 +257,11 @@ internal fun ModelViewerOverlay(
     var showInfo by remember(state.model) { mutableStateOf(false) }
     var showParts by remember(state.model) { mutableStateOf(false) }
     var showView by remember(state.model) { mutableStateOf(false) }
+    var showYtdChoices by remember(state.model) { mutableStateOf(false) }
+    val companions = remember(state.entry, controller.archive, controller.versionTick) {
+        if (archiveEntry == null) emptyList() else ModelYtdLink.companions(controller.archive?.entries.orEmpty(), archiveEntry)
+            .filterNot { controller.isEntryDeleted(it.displayPath) }
+    }
     var inspection by remember(state.model) { mutableStateOf(ModelInspection()) }
     fun applyInspection(next: ModelInspection) {
         inspection = ModelInspectionRules.normalize(state.model, state.pedModelIndex, next)
@@ -270,6 +275,27 @@ internal fun ModelViewerOverlay(
         applyInspection(inspection.copy(selectedPart = it, isolate = inspection.isolate && it != null))
         showParts = false
     }, onClose = { showParts = false })
+    val selectedTexture = inspection.selectedPart?.let { state.model.geometries.getOrNull(it)?.textureName }
+    if (showYtdChoices) AlertDialog(
+        onDismissRequest = { showYtdChoices = false },
+        title = { Text(tr(en, "YTD pendamping", "Companion YTD")) },
+        text = {
+            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                Text(tr(en, "Pilih dictionary eksternal di folder model ini. Tekstur tertanam tidak diedit.",
+                    "Choose an external dictionary in this model's directory. Embedded textures are not edited."),
+                    style = MaterialTheme.typography.bodySmall)
+                for (pair in companions) {
+                    TextButton(onClick = {
+                        showYtdChoices = false
+                        onEditPairYtd(pair, selectedTexture)
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(pair.name)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showYtdChoices = false }) { Text(tr(en, "Batal", "Cancel")) } }
+    )
     if (showView) ModelViewDialog(state, en, inspection, onChange = ::applyInspection,
         onCamera = { glView.setCameraPreset(it) }, onClose = { showView = false })
 
@@ -404,8 +430,10 @@ internal fun ModelViewerOverlay(
                         "${state.model.missingTextures.size} textures unavailable"),
                         color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall)
                 }
-                if (previewOnly) Text(tr(en, "Mode preview • file asli tidak diubah",
-                    "Preview mode • original files unchanged"),
+                if (previewOnly) Text(
+                    if (state.fileKind == ModelFileKind.YDR && companions.isNotEmpty())
+                        tr(en, "Model read-only • YTD pendamping dapat diedit", "Read-only model • companion YTD editable")
+                    else tr(en, "Mode preview • file asli tidak diubah", "Preview mode • original files unchanged"),
                     color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
                 if (archiveEntry != null) Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -421,8 +449,11 @@ internal fun ModelViewerOverlay(
                         Spacer(Modifier.width(4.dp))
                         Text("Replace", color = Color.White)
                     }
-                    if (!previewOnly && state.pairEntry != null) {
-                        TextButton(onClick = { onEditPairYtd(state.pairEntry) }, modifier = Modifier.weight(1f)) {
+                    if (companions.isNotEmpty()) {
+                        TextButton(onClick = {
+                            if (companions.size == 1) onEditPairYtd(companions.single(), selectedTexture)
+                            else showYtdChoices = true
+                        }, modifier = Modifier.weight(1f).testTag("model_companion_ytd_button")) {
                             Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                             Spacer(Modifier.width(4.dp))
                             Text("YTD", color = Color.White)

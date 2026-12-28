@@ -84,6 +84,8 @@ internal fun YtdEditorScreen(
     onExportYtd: (convert: Boolean) -> Unit
 ) {
     val en = controller.isEnglish
+    val linked = controller.modelYtdReturn
+    val linkedBusy = linked != null && (controller.progress != null || controller.autoRebuildRunning)
     val filtered = remember(state.doc, state.docVersion, state.searchQuery, state.dirty, state.thumbs) {
         val q = state.searchQuery.trim().lowercase(Locale.US)
         state.doc.textures.mapIndexed { idx, tex -> idx to tex }.filter { (_, tex) ->
@@ -111,8 +113,10 @@ internal fun YtdEditorScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { controller.closeYtdEditor() }, modifier = Modifier.testTag("close_ytd_button")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = tr(en, "Kembali", "Back"))
+                    IconButton(onClick = { controller.closeYtdEditor() }, enabled = !linkedBusy,
+                        modifier = Modifier.testTag("close_ytd_button")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription =
+                            if (linked != null) tr(en, "Kembali ke model 3D", "Return to 3D model") else tr(en, "Kembali", "Back"))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -130,7 +134,9 @@ internal fun YtdEditorScreen(
                         )
                     }
                     if (state.standaloneName == null || state.standaloneUri != null) {
-                        IconButton(onClick = { controller.saveYtdEditor() }, modifier = Modifier.testTag("save_ytd_button")) {
+                        IconButton(onClick = { controller.saveYtdEditor() },
+                            enabled = !linkedBusy && linked?.rebuildFailed != true,
+                            modifier = Modifier.testTag("save_ytd_button")) {
                             Icon(
                                 Icons.Rounded.Save,
                                 contentDescription = tr(en, "Simpan Langsung YTD", "Save YTD Directly"),
@@ -138,6 +144,17 @@ internal fun YtdEditorScreen(
                             )
                         }
                     }
+                }
+                if (linked != null) {
+                    Text(
+                        if (linked.rebuildFailed)
+                            tr(en, "Auto-rebuild gagal. Muat ulang preview diblokir.", "Auto-rebuild failed. Preview reload blocked.")
+                        else tr(en, "YTD pendamping • simpan lalu kembali ke 3D. Jika auto-rebuild mati, perubahan masih staging.",
+                            "Companion YTD • save, then return to 3D. If auto-rebuild is off, edits remain staged."),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (linked.rebuildFailed) ErrorColor else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 if (controller.ytdSelectionMode) {
                     Surface(

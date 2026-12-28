@@ -108,6 +108,7 @@ internal class RpfEditorController(private val appContext: Context) {
     var xmlEditor by mutableStateOf<XmlEditorState?>(null)
     var ytdEditor by mutableStateOf<YtdEditorState?>(null)
     var modelViewer by mutableStateOf<ModelViewerState?>(null)
+    var modelYtdReturn by mutableStateOf<ModelYtdReturnTarget?>(null)
 
     // Convert Ped → DLC state
     val convertFiles = mutableStateMapOf<String, File>()
@@ -1744,6 +1745,7 @@ internal class RpfEditorController(private val appContext: Context) {
                 onUi {
                     progress = null
                     autoRebuildRunning = false
+                    modelYtdReturn = modelYtdReturn?.copy(rebuildFailed = true)
                     toastRaw(AppHelpers.describeError(tr(isEnglish, "Simpan otomatis gagal", "Auto-save failed"), e))
                 }
             } finally {

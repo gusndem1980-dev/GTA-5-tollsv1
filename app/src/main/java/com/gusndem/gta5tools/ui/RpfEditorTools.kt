@@ -218,8 +218,10 @@ internal fun RpfEditorController.openStandaloneYtd(uri: Uri) {
     }
 }
 
-internal fun RpfEditorController.openYtdEditor(entry: Rpf7Entry?, stagedPath: String?) {
-    if (blockedByAutoRebuild()) return
+internal fun RpfEditorController.openYtdEditor(entry: Rpf7Entry?, stagedPath: String?,
+                                              linked: ModelYtdReturnTarget? = null) {
+    if (blockedByAutoRebuild() || (linked != null && progress != null)) return
+    modelYtdReturn = linked
     val name = entry?.name ?: stagedPath?.substringAfterLast('/') ?: return
     val path = entry?.displayPath ?: stagedPath ?: return
     progress = ProgressState(tr(isEnglish, "Membuka YTD…", "Opening YTD…"), name)
@@ -235,6 +237,7 @@ internal fun RpfEditorController.openYtdEditor(entry: Rpf7Entry?, stagedPath: St
             }
             val doc = YtdFile.parse(bytes)
             val thumbs = decodeYtdThumbs(doc, 40)
+            val filter = ModelYtdLink.suggestedFilter(linked?.requestedTexture, doc.textures.map { it.name })
             onUi {
                 progress = null
                 clearYtdSelection()
@@ -242,13 +245,19 @@ internal fun RpfEditorController.openYtdEditor(entry: Rpf7Entry?, stagedPath: St
                 ytdEditor = YtdEditorState(
                     entry = entry, stagedPath = stagedPath, standaloneName = null,
                     title = name, path = path,
-                    doc = doc, dirty = false, inPlaceIndex = -1, thumbs = thumbs
+                    doc = doc, dirty = false, inPlaceIndex = -1, thumbs = thumbs,
+                    searchQuery = filter
                 )
+                if (!linked?.requestedTexture.isNullOrBlank() && filter.isEmpty()) {
+                    toast("Tekstur bagian tidak ada di YTD pendamping ini. Daftar lengkap ditampilkan.",
+                        "Part texture is not in this companion YTD. Showing the full list.")
+                }
             }
         } catch (e: Throwable) {
             onUi {
                 progress = null
                 toastRaw(AppHelpers.describeError(tr(isEnglish, "Gagal membuka YTD", "Failed to open YTD"), e))
+                if (linked != null && modelYtdReturn == linked) resumeLinkedModel()
             }
         }
     }
@@ -611,7 +620,19 @@ internal fun RpfEditorController.applyTextureAdd(rawName: String, uri: Uri) {
 }
 
 internal fun RpfEditorController.saveYtdEditor() {
-    val st = ytdEditor ?: return
+    val current = ytdEditor ?: return
+    val linked = modelYtdReturn
+    val st = if (linked != null) {
+        if (blockedByAutoRebuild() || progress != null) return
+        val fresh = linked.resolvePair(archive?.entries.orEmpty())
+        if (linked.rebuildFailed || current.path != linked.ytdPath || fresh == null ||
+            !linked.matchesContext(selectedUri?.toString(), modelArchiveChain()) || linkedPathChanging(linked)) {
+            toast("Target YTD berubah atau auto-rebuild gagal. Simpan diblokir.",
+                "YTD target changed or auto-rebuild failed. Save blocked.")
+            return
+        }
+        current.copy(entry = fresh)
+    } else current
     val standaloneUri = st.standaloneUri
     if (st.standaloneName != null && standaloneUri == null) {
         toast("Gunakan Export YTD untuk file standalone.", "Use Export YTD for standalone files.")
@@ -718,7 +739,9 @@ internal fun RpfEditorController.finishExportYtd(destUri: Uri) {
             )
             onUi {
                 progress = null
-                ytdEditor?.let { ytdEditor = it.copy(dirty = false) }
+                // Export is not a save to the linked RPF. Keep the dirty flag
+                // so the existing discard confirmation remains accurate.
+                if (modelYtdReturn == null) ytdEditor?.let { ytdEditor = it.copy(dirty = false) }
                 toast("YTD berhasil diexport.", "YTD exported.")
             }
         } catch (e: Throwable) {
@@ -734,6 +757,13 @@ internal fun RpfEditorController.finishExportYtd(destUri: Uri) {
 
 internal fun RpfEditorController.closeYtdEditor(force: Boolean = false) {
     val st = ytdEditor ?: return
+    if (modelYtdReturn != null) {
+        if (blockedByAutoRebuild()) return
+        if (progress != null) {
+            toast("Tunggu proses YTD selesai.", "Wait for the YTD operation to finish.")
+            return
+        }
+    }
     if (!force && st.dirty) {
         activeDialog = AppDialog.ConfirmCloseYtd(st)
         return
@@ -742,6 +772,7 @@ internal fun RpfEditorController.closeYtdEditor(force: Boolean = false) {
     synchronized(ytdThumbPending) { ytdThumbPending.clear() }
     st.thumbs.values.forEach { it?.recycle() }
     ytdEditor = null
+    resumeLinkedModel()
 }
 
 // ---------- CONVERT PED -> DLC ----------

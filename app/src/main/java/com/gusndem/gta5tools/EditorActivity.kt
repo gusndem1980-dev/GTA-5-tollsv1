@@ -57,7 +57,7 @@ import com.gusndem.gta5tools.ui.extractTextureToUri
 import com.gusndem.gta5tools.ui.finishExportYtd
 import com.gusndem.gta5tools.ui.handlePickedConvertFiles
 import com.gusndem.gta5tools.ui.openStandaloneYtd
-import com.gusndem.gta5tools.ui.openYtdEditor
+import com.gusndem.gta5tools.ui.openModelPairEditor
 import com.gusndem.gta5tools.ui.refreshEditor3dList
 import com.gusndem.gta5tools.ui.openLooseModel
 import com.gusndem.gta5tools.ui.saveConvertDlcToTree
@@ -247,7 +247,7 @@ private fun RpfEditorApp(
             controller = controller,
             onExtractModel = { e -> controller.pendingExtractEntry = e; createExtractDoc.launch(e.name) },
             onReplaceModel = { e -> controller.pendingReplaceEntry = e; pickReplaceFile.launch(arrayOf("*/*")) },
-            onEditPairYtd = { ye -> controller.modelViewer = null; controller.openYtdEditor(ye, null) },
+            onEditPairYtd = { ye, texture -> controller.openModelPairEditor(ye, texture) },
             onClose = { controller.modelViewer = null }
         )
         controller.progress?.let { ProgressOverlayDialog(it) }
