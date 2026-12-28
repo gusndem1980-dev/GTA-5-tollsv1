@@ -63,6 +63,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.gusndem.gta5tools.rpfeditor.ModelGlView
 import com.gusndem.gta5tools.rpfeditor.ModelFileKind
+import com.gusndem.gta5tools.rpfeditor.ModelInspection
+import com.gusndem.gta5tools.rpfeditor.ModelInspectionRules
+import com.gusndem.gta5tools.rpfeditor.PreviewBackground
+import com.gusndem.gta5tools.rpfeditor.PreviewCameraPreset
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
 
 @Composable
@@ -251,15 +255,34 @@ internal fun ModelViewerOverlay(
     val archiveEntry = state.entry
     val previewOnly = archiveEntry == null || state.fileKind == ModelFileKind.YDR
     var showInfo by remember(state.model) { mutableStateOf(false) }
+    var showParts by remember(state.model) { mutableStateOf(false) }
+    var showView by remember(state.model) { mutableStateOf(false) }
+    var inspection by remember(state.model) { mutableStateOf(ModelInspection()) }
+    fun applyInspection(next: ModelInspection) {
+        inspection = ModelInspectionRules.normalize(state.model, state.pedModelIndex, next)
+        glView.setInspection(inspection)
+    }
 
     BackHandler(onBack = onClose)
 
     if (showInfo) ModelInfoDialog(state, en) { showInfo = false }
+    if (showParts) ModelPartsDialog(state, en, inspection.selectedPart, onSelect = {
+        applyInspection(inspection.copy(selectedPart = it, isolate = inspection.isolate && it != null))
+        showParts = false
+    }, onClose = { showParts = false })
+    if (showView) ModelViewDialog(state, en, inspection, onChange = ::applyInspection,
+        onCamera = { glView.setCameraPreset(it) }, onClose = { showView = false })
 
     DisposableEffect(state.model) {
         glView.onResume()
         glView.showModel(state.model)
+        glView.onWireframeUnavailable = {
+            inspection = inspection.copy(wireframe = false)
+            glView.setInspection(inspection)
+            controller.toast("Wireframe tidak dapat dialokasikan.", "Unable to allocate wireframe.")
+        }
         onDispose {
+            glView.onWireframeUnavailable = null
             glView.clearModel()
             glView.onPause()
         }
@@ -310,12 +333,37 @@ internal fun ModelViewerOverlay(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TextButton(onClick = { showParts = true }, modifier = Modifier.weight(1f).testTag("model_parts_button")) {
+                        Text(inspection.selectedPart?.let {
+                            tr(en, "Bagian", "Part") + " ${it + 1}"
+                        } ?: tr(en, "Bagian", "Parts"), color = Color.White, maxLines = 1)
+                    }
+                    if (inspection.selectedPart != null) {
+                        TextButton(onClick = { applyInspection(inspection.copy(isolate = !inspection.isolate)) },
+                            modifier = Modifier.weight(1f).testTag("model_isolate_button")) {
+                            Text(if (inspection.isolate) tr(en, "Semua", "Show all") else tr(en, "Isolasi", "Isolate"),
+                                color = Color.White, maxLines = 1)
+                        }
+                    }
+                    TextButton(onClick = { showView = true }, modifier = Modifier.weight(1f).testTag("model_view_button")) {
+                        Text(tr(en, "Tampilan", "View"), color = Color.White)
+                    }
+                }
+                if (inspection.wireframe) Text("Wireframe", color = Color(0xFF9BE8F0),
+                    style = MaterialTheme.typography.bodySmall)
+                if ((state.isPed && state.pedModelCount > 1) ||
+                    (state.fileKind == ModelFileKind.YFT && (state.paintCombos.isNotEmpty() || state.liveryTextures.isNotEmpty()))) Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (state.isPed && state.pedModelCount > 1) {
                         FilledTonalButton(
                             onClick = {
                                 val next = (state.pedModelIndex + 1) % state.pedModelCount
+                                inspection = ModelInspectionRules.normalize(state.model, next, inspection)
+                                glView.setInspection(inspection)
                                 controller.modelViewer = state.copy(pedModelIndex = next)
                                 glView.setPedOutfit(next, state.pedTextureIndex)
                             },
@@ -427,5 +475,128 @@ private fun ModelInfoDialog(state: ModelViewerState, en: Boolean, onClose: () ->
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("OK") } }
+    )
+}
+
+@Composable
+private fun ModelPartsDialog(
+    state: ModelViewerState, en: Boolean, selected: Int?,
+    onSelect: (Int?) -> Unit, onClose: () -> Unit
+) {
+    val visible = remember(state.model, state.pedModelIndex) {
+        ModelInspectionRules.visibleParts(state.model, state.pedModelIndex)
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(tr(en, "Bagian model", "Model parts")) },
+        text = {
+            Column {
+                Text(tr(en, "Pilih geometri untuk menyorotnya. Nomor adalah indeks preview.",
+                    "Select a geometry to highlight it. Numbers are preview indices."),
+                    style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { onSelect(null) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(tr(en, "Tampilkan semua · hapus seleksi", "Show all · clear selection"))
+                }
+                LazyColumn(Modifier.heightIn(max = 350.dp)) {
+                    items(visible, key = { it }) { idx ->
+                        val g = state.model.geometries[idx]
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .background(if (idx == selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                .clickable { onSelect(idx) }
+                                .padding(vertical = 10.dp, horizontal = 8.dp)
+                        ) {
+                            Text(tr(en, "Bagian", "Part") + " ${idx + 1}" +
+                                (g.pedComponent?.let { " · $it" } ?: ""), fontWeight = FontWeight.Medium)
+                            Text(g.textureName ?: tr(en, "Tanpa tekstur", "No texture"),
+                                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("${g.vertices.size / 8} vertices · ${g.indices.size / 3} tris",
+                                style = MaterialTheme.typography.labelSmall)
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text(tr(en, "Tutup", "Close")) } }
+    )
+}
+
+@Composable
+private fun ModelViewDialog(
+    state: ModelViewerState, en: Boolean, options: ModelInspection,
+    onChange: (ModelInspection) -> Unit, onCamera: (PreviewCameraPreset) -> Unit, onClose: () -> Unit
+) {
+    val canWire = ModelInspectionRules.canWireframe(state.model, state.pedModelIndex, options)
+    fun cameraName(p: PreviewCameraPreset) = when (p) {
+        PreviewCameraPreset.DEFAULT -> tr(en, "Reset", "Reset")
+        PreviewCameraPreset.FRONT -> tr(en, "Depan", "Front")
+        PreviewCameraPreset.REAR -> tr(en, "Belakang", "Rear")
+        PreviewCameraPreset.LEFT -> tr(en, "Kiri", "Left")
+        PreviewCameraPreset.RIGHT -> tr(en, "Kanan", "Right")
+        PreviewCameraPreset.TOP -> tr(en, "Atas", "Top")
+    }
+    fun bgName(b: PreviewBackground) = when (b) {
+        PreviewBackground.DEFAULT -> tr(en, "Default", "Default")
+        PreviewBackground.BLACK -> tr(en, "Hitam", "Black")
+        PreviewBackground.GRAY -> tr(en, "Abu-abu", "Gray")
+        PreviewBackground.WHITE -> tr(en, "Putih", "White")
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(tr(en, "Tampilan 3D", "3D view")) },
+        text = {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(tr(en, "Mode render", "Render mode"), fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!options.wireframe) FilledTonalButton(onClick = { onChange(options.copy(wireframe = false)) }, modifier = Modifier.weight(1f)) {
+                        Text(tr(en, "Tekstur", "Textured"))
+                    } else OutlinedButton(onClick = { onChange(options.copy(wireframe = false)) }, modifier = Modifier.weight(1f)) {
+                        Text(tr(en, "Tekstur", "Textured"))
+                    }
+                    if (options.wireframe) FilledTonalButton(onClick = { onChange(options.copy(wireframe = false)) }, modifier = Modifier.weight(1f)) {
+                        Text("Wireframe", maxLines = 1)
+                    } else OutlinedButton(onClick = { onChange(options.copy(wireframe = true)) },
+                        enabled = canWire, modifier = Modifier.weight(1f).testTag("wireframe_button")) {
+                        Text("Wireframe", maxLines = 1)
+                    }
+                }
+                if (!canWire) Text(tr(en, "Model terlalu besar untuk wireframe. Isolasi satu bagian dahulu.",
+                    "Model exceeds the wireframe limit. Isolate one part first."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                HorizontalDivider()
+                Text(tr(en, "Kamera", "Camera"), fontWeight = FontWeight.Medium)
+                for (row in PreviewCameraPreset.values().toList().chunked(2)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        for (preset in row) TextButton(onClick = { onCamera(preset); onClose() },
+                            modifier = Modifier.weight(1f)) { Text(cameraName(preset), maxLines = 1) }
+                    }
+                }
+                HorizontalDivider()
+                Text(tr(en, "Latar", "Background"), fontWeight = FontWeight.Medium)
+                for (row in PreviewBackground.values().toList().chunked(2)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (bg in row) {
+                            if (bg == options.background) FilledTonalButton(
+                                onClick = { onChange(options.copy(background = bg)) }, modifier = Modifier.weight(1f)) {
+                                Text(bgName(bg), maxLines = 1)
+                            } else OutlinedButton(
+                                onClick = { onChange(options.copy(background = bg)) }, modifier = Modifier.weight(1f)) {
+                                Text(bgName(bg), maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                TextButton(onClick = {
+                    onChange(ModelInspection())
+                    onCamera(PreviewCameraPreset.DEFAULT)
+                    onClose()
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text(tr(en, "Reset semua tampilan", "Reset entire view"))
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text(tr(en, "Selesai", "Done")) } }
     )
 }

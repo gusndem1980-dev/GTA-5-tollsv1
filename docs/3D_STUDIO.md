@@ -20,6 +20,15 @@ Branch: `development/3d-studio`, based on released v1.1.0. Version/signing remai
 - Info button displays source, format, initial visible/loaded parts, preview vertices/triangles, detected YTD texture count, decoded textures, fallback scan counts for RPF YDR, missing names (first 30), and geometry/ARGB pixel data sizes. Data sizes are not device heap/VRAM measurements; counts include generated preview geometry and loaded outfit variants.
 - Device test: a YDR with a non-matching companion filename in its own directory; a YDR with missing texture; a known embedded/paired YDR; loose models; compare YFT/YDD/livery/outfits with M1. Open/close several models and background/foreground the app. Confirm Info counts and file sizes unchanged. CI adds resolver ordering/early-stop/limit tests and synthetic triangle statistics.
 
+## M3 — viewport inspection (read-only)
+
+- M2 field feedback: user reports a large YFT opened from RPF stutters slightly during loading, but its 3D rendering is normal; other YFTs load normally. No confirmed regression or load-time measurement. User approved continuing without speculative quality reduction.
+- Model parts list uses real loaded geometry indices, texture names and optional ped component labels. Tap to highlight; isolate shows just that part. Clear selection restores all visible geometry. When changing an outfit, a no-longer-visible selection is cleared.
+- Textured view remains the default. Wireframe is GL_LINES based on the three edges of each valid triangle. Shared edges are not deduplicated, and rear-facing edges may be visible. Line index buffers are created lazily only on demand, with at most 24 MiB of line-index data; larger models can isolate a smaller part. Switching back frees line buffers. Failed GPU allocation returns to textured preview with a notification.
+- View menu provides original orbit reset, front/rear/left/right/top camera presets and four backgrounds. Presets reset zoom; top view avoids the singular pole. Vehicle axis labels follow GTA's +Y forward convention. Pinch and drag remain; pointer-up transition resets the drag origin.
+- New display settings are session-local, reset on opening another model. They do not modify model bytes, renderer texture decoding rules, archive writing or OIV. No mesh editing or exact game part names in M3.
+- Device gate: compare normal rendering with M2; select, highlight, isolate and clear a part; toggle wireframe and return to textured; verify camera presets, backgrounds, reset, pinch-to-drag, repeated reopen and outfit/livery controls. Test a large model and confirm no added initial wireframe allocations. Unit tests cover edge conversion/unsigned indices, invalid triangles, outfit-aware selection, wire memory bounds, camera presets.
+
 ## Test gates
 - CI: JVM tests include input selection, extension/version validation, bounded reads, declared size checks, and a synthetic triangle YDR parse (including invalid index and wrong type). Instrumentation APK compilation is not runtime testing.
 - Device: open a known-good YFT and YDD from an RPF; verify previous behavior. Open a YDR embedded-texture prop and a YDR + named YTD from RPF. Open loose YDR alone and loose YFT/YDD with YTD using the picker. Check rotation/zoom, close and switch models repeatedly. Confirm no file length/hash changes in preview. Invalid/multiple model selection should fail without changing active archive state.
@@ -27,8 +36,8 @@ Branch: `development/3d-studio`, based on released v1.1.0. Version/signing remai
 
 ## Roadmap
 1. M1 — model inputs/YDR (user reports all device tests normal).
-2. M2 — bounded shared YTD fallback, preview upload buffer reuse and model information (implementation, device verification pending).
-3. M3 — part selection, wireframe, camera/background.
+2. M2 — bounded shared YTD fallback, preview upload buffer reuse and model information (CI passed; user approved continuation, with large YFT load stutter noted).
+3. M3 — part selection, wireframe, camera/background (implementation, device gate pending).
 4. M4 — safe integration with existing YTD editor and preview refresh.
 5. M5 — verified embedded YDR texture editing, if feasible.
 6. M6 — preview customization and final regression, version bump and release after approval.

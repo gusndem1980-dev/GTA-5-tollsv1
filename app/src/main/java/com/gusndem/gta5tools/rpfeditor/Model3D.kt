@@ -1771,9 +1771,11 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
     private var lastX = 0f
     private var lastY = 0f
     private var lastDist = 0f
+    var onWireframeUnavailable: (() -> Unit)? = null
 
     init {
         setEGLContextClientVersion(2)
+        renderer.onWireframeUnavailable = { post { onWireframeUnavailable?.invoke() } }
         setRenderer(renderer)
         renderMode = RENDERMODE_WHEN_DIRTY
     }
@@ -1795,8 +1797,19 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
         renderer.liveryOverride = null
         renderer.pedModelIndex = 0
         renderer.pedTextureIndex = 0
-        renderer.resetCamera()
+        renderer.camera = PreviewCameraPreset.DEFAULT.pose()
+        renderer.inspection = ModelInspection()
         queueEvent { renderer.upload() }
+        requestRender()
+    }
+
+    fun setInspection(options: ModelInspection) {
+        renderer.inspection = options
+        requestRender()
+    }
+
+    fun setCameraPreset(preset: PreviewCameraPreset) {
+        renderer.camera = preset.pose()
         requestRender()
     }
 
@@ -1841,18 +1854,28 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                     val dy = event.getY(0) - event.getY(1)
                     val dist = sqrt(dx * dx + dy * dy)
                     if (lastDist > 0f && dist > 0f) {
-                        renderer.zoom *= lastDist / dist
-                        renderer.zoom = renderer.zoom.coerceIn(0.35f, 4f)
+                        val pose = renderer.camera
+                        renderer.camera = pose.copy(zoom = (pose.zoom * lastDist / dist).coerceIn(0.35f, 4f))
                     }
                     lastDist = dist
                 } else {
-                    renderer.yaw += (event.x - lastX) * 0.35f
-                    renderer.pitch += (event.y - lastY) * 0.25f
-                    renderer.pitch = renderer.pitch.coerceIn(-80f, 80f)
+                    val pose = renderer.camera
+                    renderer.camera = pose.copy(
+                        yaw = pose.yaw + (event.x - lastX) * 0.35f,
+                        pitch = (pose.pitch + (event.y - lastY) * 0.25f).coerceIn(-89f, 89f)
+                    )
                     lastX = event.x; lastY = event.y
                 }
                 requestRender()
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val remaining = if (event.actionIndex == 0) 1 else 0
+                if (remaining < event.pointerCount) {
+                    lastX = event.getX(remaining); lastY = event.getY(remaining)
+                }
+                lastDist = 0f
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> lastDist = 0f
         }
         return true
     }
@@ -1867,17 +1890,18 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
         // komponen_diff_NNN_, terurut hurufnya.
         private var pedTexVariants: Map<String, List<String>> =
             emptyMap()
-        var yaw = -35f
-        var pitch = 18f
-        var zoom = 1f
+        @Volatile var camera = PreviewCameraPreset.DEFAULT.pose()
+        @Volatile var inspection = ModelInspection()
+        var onWireframeUnavailable: (() -> Unit)? = null
+        private val wireIbos = mutableMapOf<Int, Pair<Int, Int>>()
+        private var wireFor: List<Int>? = null
+        private var wireReady = false
         private var program = 0
         private var uploadedFor: VehicleModel? = null
         private val vbos = mutableListOf<Int>()
         private val ibos = mutableListOf<Int>()
         private val texIds = mutableMapOf<String, Int>()
         private var aspect = 1f
-
-        fun resetCamera() { yaw = -35f; pitch = 18f; zoom = 1f }
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             // Latar sedikit lebih terang supaya bodi hitam
@@ -1894,6 +1918,7 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
             GLES20.glCullFace(GLES20.GL_BACK)
             // New EGL context: old object IDs are not valid.
             vbos.clear(); ibos.clear(); texIds.clear()
+            wireIbos.clear(); wireFor = null; wireReady = false
             pedTexVariants = emptyMap()
             program = buildProgram()
             uploadedFor = null
@@ -1905,7 +1930,55 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
             aspect = if (h == 0) 1f else w.toFloat() / h
         }
 
+        private fun releaseWire() {
+            if (wireIbos.isNotEmpty()) {
+                GLES20.glDeleteBuffers(wireIbos.size, wireIbos.values.map { it.first }.toIntArray(), 0)
+                wireIbos.clear()
+            }
+            wireFor = null
+            wireReady = false
+        }
+
+        private fun prepareWire(m: VehicleModel, parts: List<Int>): Boolean {
+            if (wireFor == parts) return wireReady
+            releaseWire()
+            if (ModelInspectionRules.wireframeBytes(m, parts) !in 1..ModelInspectionRules.MAX_WIREFRAME_BYTES)
+                return false
+            wireFor = parts
+            try {
+                val maxBytes = parts.maxOf { m.geometries[it].indices.size / 3 * 12 }
+                val scratch = ByteBuffer.allocateDirect(maxOf(2, maxBytes)).order(ByteOrder.nativeOrder())
+                for (idx in parts) {
+                    val geom = m.geometries[idx]
+                    val lines = ModelInspectionRules.lineIndices(geom.indices, geom.vertices.size / 8)
+                    if (lines.isEmpty()) continue
+                    scratch.clear()
+                    val ib = scratch.asShortBuffer()
+                    ib.put(lines).flip()
+                    val id = IntArray(1)
+                    // Drain any unrelated old error before checking our own upload.
+                    GLES20.glGetError()
+                    GLES20.glGenBuffers(1, id, 0)
+                    if (id[0] == 0) error("Could not allocate wireframe buffer")
+                    wireIbos[idx] = id[0] to lines.size
+                    GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, id[0])
+                    GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, lines.size * 2, ib, GLES20.GL_STATIC_DRAW)
+                    if (GLES20.glGetError() != GLES20.GL_NO_ERROR) error("Wireframe upload failed")
+                }
+                wireReady = wireIbos.isNotEmpty()
+            } catch (_: OutOfMemoryError) {
+                releaseWire()
+                wireFor = parts
+            } catch (_: Exception) {
+                releaseWire()
+                wireFor = parts
+            }
+            if (!wireReady) onWireframeUnavailable?.invoke()
+            return wireReady
+        }
+
         fun release() {
+            releaseWire()
             if (vbos.isNotEmpty()) {
                 GLES20.glDeleteBuffers(vbos.size, vbos.toIntArray(), 0)
                 GLES20.glDeleteBuffers(ibos.size, ibos.toIntArray(), 0)
@@ -1925,6 +1998,7 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
             val m = model ?: return
             if (uploadedFor === m || program == 0) return
             // Bersihkan unggahan lama.
+            releaseWire()
             if (vbos.isNotEmpty()) {
                 GLES20.glDeleteBuffers(vbos.size, vbos.toIntArray(), 0)
                 GLES20.glDeleteBuffers(ibos.size, ibos.toIntArray(), 0)
@@ -2040,22 +2114,32 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
         }
 
         override fun onDrawFrame(gl: GL10?) {
+            val options = inspection
+            val bg = options.background
+            GLES20.glClearColor(bg.red, bg.green, bg.blue, 1f)
             GLES20.glClear(
                 GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT
             )
             val m = model ?: return
             upload()
-            if (program == 0) return
+            if (program == 0 || uploadedFor !== m) return
+            val safe = ModelInspectionRules.normalize(m, pedModelIndex, options)
+            val parts = ModelInspectionRules.renderedParts(m, pedModelIndex, safe)
+            val wire = if (safe.wireframe) prepareWire(m, parts) else {
+                if (wireFor != null) releaseWire()
+                false
+            }
             GLES20.glUseProgram(program)
             val proj = FloatArray(16)
             val view = FloatArray(16)
             val mv = FloatArray(16)
             val mvp = FloatArray(16)
             Matrix.perspectiveM(proj, 0, 45f, aspect, 0.05f, 100f)
-            val dist = m.radius * 3.2f * zoom /
+            val pose = camera
+            val dist = m.radius * 3.2f * pose.zoom /
                 min(1f, max(0.55f, aspect))
-            val yawR = Math.toRadians(yaw.toDouble())
-            val pitchR = Math.toRadians(pitch.toDouble())
+            val yawR = Math.toRadians(pose.yaw.toDouble())
+            val pitchR = Math.toRadians(pose.pitch.toDouble())
             val eyeX = m.center[0] +
                 (dist * cos(pitchR) * sin(yawR)).toFloat()
             val eyeY = m.center[1] + (dist * sin(pitchR)).toFloat()
@@ -2095,12 +2179,16 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                 GLES20.glGetUniformLocation(program, "uSpec")
             val uBright =
                 GLES20.glGetUniformLocation(program, "uBright")
+            val uInspection = GLES20.glGetUniformLocation(program, "uInspection")
+            val uWireColor = GLES20.glGetUniformLocation(program, "uWireColor")
+            if (bg.light) GLES20.glUniform3f(uWireColor, 0.06f, 0.22f, 0.27f)
+            else GLES20.glUniform3f(uWireColor, 0.35f, 0.88f, 0.94f)
             GLES20.glUniform1i(uTex, 0)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             // Urutan: pekat, lalu badge/decal ber-alpha,
             // terakhir kaca. Culling sisi belakang aktif
             // kecuali bagian tipis dua sisi.
-            val order = m.geometries.indices.sortedBy {
+            val order = parts.sortedBy {
                 val g = m.geometries[it]
                 when {
                     g.transparent -> 2
@@ -2110,16 +2198,11 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
             }
             for (idx in order) {
                 val geom = m.geometries[idx]
-                // Pilihan baju ped: hanya satu varian model
-                // per komponen yang digambar; komponen yang
-                // variannya lebih sedikit berhenti di
-                // varian terakhirnya.
-                if (geom.pedComponent != null &&
-                    geom.pedVariant != min(
-                        pedModelIndex, geom.pedVariantCount - 1
-                    )
-                ) continue
-                if (geom.transparent || geom.alphaBlend) {
+                val selected = idx == safe.selectedPart
+                GLES20.glUniform1f(uInspection, if (wire) {
+                    if (selected) 3f else 2f
+                } else if (selected) 1f else 0f)
+                if (!wire && (geom.transparent || geom.alphaBlend)) {
                     GLES20.glEnable(GLES20.GL_BLEND)
                     GLES20.glBlendFunc(
                         GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA
@@ -2129,7 +2212,7 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                     GLES20.glDisable(GLES20.GL_BLEND)
                     GLES20.glDepthMask(true)
                 }
-                if (geom.doubleSided) {
+                if (wire || geom.doubleSided) {
                     GLES20.glDisable(GLES20.GL_CULL_FACE)
                 } else {
                     GLES20.glEnable(GLES20.GL_CULL_FACE)
@@ -2213,13 +2296,14 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                 GLES20.glVertexAttribPointer(
                     aUv, 2, GLES20.GL_FLOAT, false, 32, 24
                 )
-                GLES20.glBindBuffer(
-                    GLES20.GL_ELEMENT_ARRAY_BUFFER, ibos[idx]
-                )
-                GLES20.glDrawElements(
-                    GLES20.GL_TRIANGLES, geom.indices.size,
-                    GLES20.GL_UNSIGNED_SHORT, 0
-                )
+                if (wire) {
+                    val lines = wireIbos[idx] ?: continue
+                    GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, lines.first)
+                    GLES20.glDrawElements(GLES20.GL_LINES, lines.second, GLES20.GL_UNSIGNED_SHORT, 0)
+                } else {
+                    GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, ibos[idx])
+                    GLES20.glDrawElements(GLES20.GL_TRIANGLES, geom.indices.size, GLES20.GL_UNSIGNED_SHORT, 0)
+                }
             }
             GLES20.glDepthMask(true)
             GLES20.glDisable(GLES20.GL_BLEND)
@@ -2331,7 +2415,13 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                 uniform float uAlphaBlend;
                 uniform float uSpec;
                 uniform float uBright;
+                uniform float uInspection;
+                uniform vec3 uWireColor;
                 void main() {
+                    if (uInspection > 1.5) {
+                        gl_FragColor = vec4(uInspection > 2.5 ? vec3(1.0, 0.52, 0.10) : uWireColor, 1.0);
+                        return;
+                    }
                     vec3 n = normalize(vNormal);
                     if (!gl_FrontFacing) n = -n;
                     vec3 lightDir = normalize(vec3(0.45, 0.8, 0.65));
@@ -2400,6 +2490,10 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
                     base = pow(base, vec3(0.88));
                     vec3 lit = base * light
                         + vec3(spec + fresnel);
+                    if (uInspection > 0.5) {
+                        lit = mix(lit, vec3(1.0, 0.52, 0.10), 0.58);
+                        alpha = max(alpha, 0.55);
+                    }
                     gl_FragColor = vec4(lit, alpha);
                 }
             """.trimIndent()
