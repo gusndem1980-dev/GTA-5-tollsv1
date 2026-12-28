@@ -59,6 +59,7 @@ import com.gusndem.gta5tools.ui.handlePickedConvertFiles
 import com.gusndem.gta5tools.ui.openStandaloneYtd
 import com.gusndem.gta5tools.ui.openYtdEditor
 import com.gusndem.gta5tools.ui.refreshEditor3dList
+import com.gusndem.gta5tools.ui.openLooseModel
 import com.gusndem.gta5tools.ui.saveConvertDlcToTree
 import com.gusndem.gta5tools.ui.saveConvertDlcToUri
 import com.gusndem.gta5tools.ui.theme.RpfEditorTheme
@@ -108,6 +109,9 @@ private fun RpfEditorApp(
     }
     val pickRpf3D = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) controller.inspectArchive(uri, openFor3D = true)
+    }
+    val pickLooseModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        controller.openLooseModel(uris)
     }
     val pickStandaloneYtd = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) controller.openStandaloneYtd(uri)
@@ -371,7 +375,8 @@ private fun RpfEditorApp(
                         )
                         MainTab.EDITOR_3D -> Editor3DScreen(
                             controller = controller,
-                            onOpenRpfFor3D = { pickRpf3D.launch(arrayOf("*/*")) }
+                            onOpenRpfFor3D = { pickRpf3D.launch(arrayOf("*/*")) },
+                            onOpenLooseModel = { pickLooseModel.launch(arrayOf("*/*")) }
                         )
                     }
                 }

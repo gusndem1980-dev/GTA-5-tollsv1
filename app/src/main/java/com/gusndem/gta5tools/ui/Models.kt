@@ -7,6 +7,7 @@ import com.gusndem.gta5tools.rpfeditor.PreviewVerdict
 import com.gusndem.gta5tools.rpfeditor.Rpf7Archive
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
 import com.gusndem.gta5tools.rpfeditor.VehicleModel
+import com.gusndem.gta5tools.rpfeditor.ModelFileKind
 import com.gusndem.gta5tools.rpfeditor.YtdConvert
 import com.gusndem.gta5tools.rpfeditor.YtdFile
 import com.gusndem.gta5tools.rpfeditor.YtdPreviewClassify
@@ -177,8 +178,9 @@ internal data class YtdEditorState(
 )
 
 internal data class ModelViewerState(
-    val entry: Rpf7Entry,
+    val entry: Rpf7Entry?,
     val pairEntry: Rpf7Entry?,
+    val fileKind: ModelFileKind,
     val title: String,
     val subtitle: String,
     val model: VehicleModel,

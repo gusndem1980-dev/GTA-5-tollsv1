@@ -295,7 +295,8 @@ internal fun AppDialogsHost(
             val isDeleted = controller.isEntryDeleted(e.displayPath)
             val isRpf = e.name.endsWith(".rpf", true)
             val isYtd = e.name.endsWith(".ytd", true)
-            val isModel = e.name.endsWith(".yft", true) || e.name.endsWith(".ydd", true)
+            val isModel = e.kind == RpfEntryKind.RESOURCE &&
+                (e.name.endsWith(".yft", true) || e.name.endsWith(".ydd", true) || e.name.endsWith(".ydr", true))
             val isXml = AppHelpers.isXmlName(e.name)
             AlertDialog(
                 onDismissRequest = dismiss,

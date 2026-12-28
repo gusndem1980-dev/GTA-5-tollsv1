@@ -125,18 +125,28 @@ internal object YftModel {
         // hanya 0,23 sehingga ban tampil kecil dan tenggelam.
         wheelScales: FloatArray? = null,
         // Warna roda dari carvariations (indeks ke-4).
-        wheelColorRgb: Int = -1
+        wheelColorRgb: Int = -1,
+        fileKind: ModelFileKind? = null,
+        boundedPreview: Boolean = false
     ): VehicleModel {
+        // Keep the bounded-preview contract even for callers outside the UI.
+        if (boundedPreview || fileKind == ModelFileKind.YDR) {
+            val budget = ModelPreviewInput.Budget()
+            require(Rsc7.isRsc7(yftBytes)) { "Invalid RSC7 model header." }
+            val headerKind = ModelFileKind.resolve(BinReader(yftBytes).u32(4), fileKind)
+            budget.accept(yftBytes, headerKind.resourceVersion)
+            ytdBytesList.forEach { budget.accept(it, 13) }
+        }
         val parts = Rsc7.parse(yftBytes)
         // v0.7.94: selain .yft kendaraan (162), penampil
         // juga membaca .ydd ped/pakaian (165, contoh ped
         // Sophia kiriman : 19 drawable variasi
         // komponen). Drawable .ydd layout-nya sama dengan
         // drawable .yft (shaderGroup +0x10, LOD +0x50).
-        val isYdd = parts.version == 165
-        require(parts.version == 162 || isYdd) {
-            "Versi resource ${parts.version} belum didukung penampil 3D (perlu .yft 162 atau .ydd 165)."
-        }
+        val kind = ModelFileKind.resolve(parts.version, fileKind)
+        val isYdd = kind == ModelFileKind.YDD
+        val isVehicle = kind == ModelFileKind.YFT
+        val bounded = boundedPreview || kind == ModelFileKind.YDR
         val sys = parts.system
         val gfx = parts.graphics
         val r = BinReader(sys)
@@ -149,10 +159,24 @@ internal object YftModel {
         }
         fun ptr(off: Int): Long = r.u64(off)
         fun cstr(off: Int): String = r.cString(off, sys.size)
+        val graphicsReader = BinReader(gfx)
+        fun payloadLocation(pointer: Long, what: String): Pair<BinReader, Int> {
+            if (bounded && pointer >= Rsc7.GRAPHICS_BASE) {
+                val offset = pointer - Rsc7.GRAPHICS_BASE
+                require(offset in 0 until gfx.size.toLong()) { "Invalid graphics pointer: $what" }
+                return graphicsReader to offset.toInt()
+            }
+            return r to sysOff(pointer, what)
+        }
 
         val drawables: List<Int>
         val name: String
-        if (isYdd) {
+        if (kind == ModelFileKind.YDR) {
+            // A standalone drawable starts at the resource root, not a dictionary or fragment.
+            require(sys.size >= 0x70) { "Invalid YDR drawable root." }
+            drawables = listOf(0)
+            name = "object"
+        } else if (isYdd) {
             val count = r.u16(0x38)
             require(count in 1..256) {
                 "Jumlah drawable .ydd tidak masuk akal: $count."
@@ -207,15 +231,22 @@ internal object YftModel {
                                     sys, t + 0x58, 4, Charsets.US_ASCII
                                 ).trim()
                                 val levels = max(1, r.u8(t + 0x5D))
-                                val format = when (fmtText) {
+                                val format = (if (bounded) TexFormat.fromCode(r.u32(t + 0x58))
+                                else when (fmtText) {
                                     "DXT1" -> TexFormat.DXT1
                                     "DXT3" -> TexFormat.DXT3
                                     "DXT5" -> TexFormat.DXT5
                                     else -> null
-                                } ?: continue
+                                }) ?: continue
                                 val dataOff = ptr(t + 0x70) -
                                     Rsc7.GRAPHICS_BASE
                                 if (dataOff < 0 || dataOff >= gfx.size) continue
+                                if (bounded) {
+                                    if (!TexCodec.canDecode(format) || w !in 1..8192 || h !in 1..8192 ||
+                                        levels !in 1..16 || r.u16(t + 0x54) > 1) continue
+                                    val size = format.chainSize(w, h, levels)
+                                    if (size <= 0 || size > gfx.size.toLong() - dataOff) continue
+                                }
                                 embedded.add(
                                     Embedded(
                                         tName, w, h, format, levels,
@@ -339,7 +370,7 @@ internal object YftModel {
 
         // vehicle_paint1..9 (joaat). Grotti memakai paint3
         // (0xE029BF8E) untuk bodi dan paint4 untuk livery.
-        fun isPaint(hash: Int): Boolean = hash in intArrayOf(
+        fun isPaint(hash: Int): Boolean = (kind != ModelFileKind.YDR) && hash in intArrayOf(
             0xF9FB7331.toInt(), 0xEDE85B0B.toInt(),
             0xE029BF8E.toInt(), 0xC0CB80D2.toInt(),
             0xB305E547.toInt(), 0xA17C4234.toInt(),
@@ -522,7 +553,7 @@ internal object YftModel {
             return total
         }
         var capScale = 1
-        while (plannedBytes(capScale) > 96L * 1024 * 1024 &&
+        while (plannedBytes(capScale) > (if (bounded) 48L else 96L) * 1024 * 1024 &&
             capScale < 8
         ) capScale *= 2
         fun texCap(name: String): Int =
@@ -564,6 +595,7 @@ internal object YftModel {
                 ) {
                     w = max(1, w / 2); h = max(1, h / 2); level++
                 }
+                if (bounded && w.toLong() * h * 4 > 16L * 1024 * 1024) continue
                 try {
                     val (dw, dh, px) = TexCodec.decodeLevel(
                         tex.format, tex.width, tex.height, tex.levels,
@@ -571,9 +603,8 @@ internal object YftModel {
                     )
                     val (fw, fh, fpx) = downsample(dw, dh, px, cap)
                     val bytes = fw.toLong() * fh * 4L
-                    if (decodedBytes + bytes >
-                        128L * 1024 * 1024 &&
-                        texPriority(tex.name) > 0
+                    if (decodedBytes + bytes > (if (bounded) 48L else 128L) * 1024 * 1024 &&
+                        (bounded || texPriority(tex.name) > 0)
                     ) continue
                     decodedBytes += bytes
                     textures[key] = ModelTexture(tex.name, fw, fh, fpx)
@@ -593,6 +624,7 @@ internal object YftModel {
                     lw = max(1, lw / 2); lh = max(1, lh / 2)
                     level++
                 }
+                if (bounded && lw.toLong() * lh * 4 > 16L * 1024 * 1024) continue
                 val slice = Rsc7.Slice(
                     gfx, emb.dataOff, gfx.size - emb.dataOff
                 )
@@ -601,9 +633,8 @@ internal object YftModel {
                 )
                 val (fw, fh, fpx) = downsample(dw, dh, px, cap)
                 val bytes = fw.toLong() * fh * 4L
-                if (decodedBytes + bytes >
-                    128L * 1024 * 1024 &&
-                    texPriority(emb.name) > 0
+                if (decodedBytes + bytes > (if (bounded) 48L else 128L) * 1024 * 1024 &&
+                    (bounded || texPriority(emb.name) > 0)
                 ) continue
                 decodedBytes += bytes
                 textures[key] = ModelTexture(emb.name, fw, fh, fpx)
@@ -759,6 +790,7 @@ internal object YftModel {
         val geometries = mutableListOf<ModelGeometry>()
         val missing = linkedSetOf<String>()
         var totalVerts = 0
+        var geometryBytes = 0L
         var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
         var minZ = Float.MAX_VALUE
         var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
@@ -811,7 +843,7 @@ internal object YftModel {
                 require(vertexCount <= 65535 && indexCount <= 3_000_000) {
                     "Geometry .yft terlalu besar."
                 }
-                val dataOff = sysOff(ptr(vb + 0x20), "data vertex")
+                val (vertexReader, dataOff) = payloadLocation(ptr(vb + 0x20), "data vertex")
                 val declOff = sysOff(ptr(vb + 0x30), "deklarasi vertex")
                 val mask = r.u32(declOff)
                 // Offset elemen dari mask + nibble tipe.
@@ -833,11 +865,11 @@ internal object YftModel {
                     acc += size
                 }
                 val ib = sysOff(ptr(geom + 0x38), "indexBuffer")
-                val indexOff = sysOff(ptr(ib + 0x10), "data index")
-                require(dataOff + vertexCount * stride <= sys.size) {
+                val (indexReader, indexOff) = payloadLocation(ptr(ib + 0x10), "data index")
+                require(dataOff.toLong() + vertexCount.toLong() * stride <= vertexReader.bytes.size) {
                     "Data vertex .yft melewati segment."
                 }
-                require(indexOff + indexCount * 2 <= sys.size) {
+                require(indexCount > 0 && indexOff.toLong() + indexCount.toLong() * 2 <= indexReader.bytes.size) {
                     "Data index .yft melewati segment."
                 }
                 val shaderIndex = if (shaderIdxOff >= 0)
@@ -866,8 +898,8 @@ internal object YftModel {
                     val o7 = elemOff[7]
                     for (v in 0 until vertexCount) {
                         val base = dataOff + v * stride + o7
-                        val u = f32(r, base)
-                        val w = f32(r, base + 4)
+                        val u = f32(vertexReader, base)
+                        val w = f32(vertexReader, base + 4)
                         if (u < minU) minU = u
                         if (u > maxU) maxU = u
                         if (w < minV) minV = w
@@ -880,23 +912,33 @@ internal object YftModel {
                     (elemOff[6] < 0 || uv1Usable)
                 ) 7
                     else if (elemOff[6] >= 0) 6 else 7
+                if (bounded) {
+                    require(indexCount % 3 == 0) { "Invalid triangle index count." }
+                    require(elemOff[3] < 0 || elemOff[3] + 12 <= stride) { "Invalid normal declaration." }
+                    require(uvSlot !in 0..15 || elemOff[uvSlot] < 0 || elemOff[uvSlot] + 8 <= stride) {
+                        "Invalid UV declaration."
+                    }
+                    geometryBytes += vertexCount.toLong() * 32 + indexCount.toLong() * 2
+                    require(geometryBytes <= 48L * 1024 * 1024) { "Model geometry exceeds preview memory limit." }
+                }
                 val verts = FloatArray(vertexCount * 8)
                 for (v in 0 until vertexCount) {
                     val base = dataOff + v * stride
-                    val x = f32(r, base); val y = f32(r, base + 4)
-                    val z = f32(r, base + 8)
+                    val x = f32(vertexReader, base); val y = f32(vertexReader, base + 4)
+                    val z = f32(vertexReader, base + 8)
+                    if (bounded) require(x.isFinite() && y.isFinite() && z.isFinite()) { "Invalid vertex position." }
                     // GTA (x kanan, y depan, z atas) -> GL (x, z, -y)
                     verts[v * 8] = x; verts[v * 8 + 1] = z
                     verts[v * 8 + 2] = -y
                     if (elemOff[3] >= 0) {
-                        verts[v * 8 + 3] = f32(r, base + elemOff[3])
-                        verts[v * 8 + 4] = f32(r, base + elemOff[3] + 8)
-                        verts[v * 8 + 5] = -f32(r, base + elemOff[3] + 4)
+                        verts[v * 8 + 3] = f32(vertexReader, base + elemOff[3])
+                        verts[v * 8 + 4] = f32(vertexReader, base + elemOff[3] + 8)
+                        verts[v * 8 + 5] = -f32(vertexReader, base + elemOff[3] + 4)
                     } else {
                         verts[v * 8 + 4] = 1f
                     }
                     if (uvSlot in 0..15 && elemOff[uvSlot] >= 0) {
-                        verts[v * 8 + 6] = f32(r, base + elemOff[uvSlot])
+                        verts[v * 8 + 6] = f32(vertexReader, base + elemOff[uvSlot])
                         // v0.7.93: TANPA balik V. Tekstur diunggah
                         // apa adanya (baris atas dulu) sehingga
                         // GL v=0 = baris atas, sama seperti UV
@@ -906,7 +948,7 @@ internal object YftModel {
                         // sehingga pintu putih dan bawahnya
                         // gelap seperti tembus interior.
                         verts[v * 8 + 7] =
-                            f32(r, base + elemOff[uvSlot] + 4)
+                            f32(vertexReader, base + elemOff[uvSlot] + 4)
                     }
                     minX = min(minX, x); maxX = max(maxX, x)
                     minY = min(minY, z); maxY = max(maxY, z)
@@ -914,7 +956,9 @@ internal object YftModel {
                 }
                 val indices = ShortArray(indexCount)
                 for (i in 0 until indexCount) {
-                    indices[i] = r.u16(indexOff + i * 2).toShort()
+                    val index = indexReader.u16(indexOff + i * 2)
+                    if (bounded) require(index < vertexCount) { "Triangle index lies outside vertex buffer." }
+                    indices[i] = index.toShort()
                 }
                 // Tekstur terpilih sudah ditentukan sebelum
                 // decode (lihat selectTexture di atas).
@@ -977,7 +1021,7 @@ internal object YftModel {
         // Roda pengganti di bone hub_* (lihat catatan di atas),
         // hanya .yft kendaraan, bukan .ydd ped.
         try {
-            if (!isYdd) {
+            if (isVehicle) {
             val skPtr = ptr(drawable + 0x18)
             if (skPtr != 0L) {
                 val sk = sysOff(skPtr, "skeleton")

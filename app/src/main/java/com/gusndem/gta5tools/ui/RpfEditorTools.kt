@@ -8,6 +8,8 @@ import android.provider.DocumentsContract
 import com.gusndem.gta5tools.rpfeditor.AppHelpers
 import com.gusndem.gta5tools.rpfeditor.Dds
 import com.gusndem.gta5tools.rpfeditor.DdsTexture
+import com.gusndem.gta5tools.rpfeditor.ModelFileKind
+import com.gusndem.gta5tools.rpfeditor.ModelPreviewInput
 import com.gusndem.gta5tools.rpfeditor.Pso
 import com.gusndem.gta5tools.rpfeditor.Rpf7Archive
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
@@ -952,7 +954,7 @@ internal fun RpfEditorController.autoDescendToVehiclesOrRefresh() {
             it.kind == RpfEntryKind.BINARY && it.name.equals("vehicles.rpf", ignoreCase = true)
         }
         val hasDirectModels = parsed.entries.any {
-            it.kind == RpfEntryKind.RESOURCE && (it.name.endsWith(".yft", true) || it.name.endsWith(".ydd", true))
+            it.kind == RpfEntryKind.RESOURCE && ModelFileKind.fromName(it.name) != null
         }
         if (!hasDirectModels && vehRpf != null) {
             openNestedArchive(vehRpf)
@@ -966,11 +968,11 @@ internal fun RpfEditorController.refreshEditor3dList() {
     editor3dParts.clear()
     val parsed = archive
     if (parsed == null) {
-        editor3dSubtitle = tr(isEnglish, "Buka file .rpf kendaraan atau ped.", "Open a vehicle or ped .rpf archive.")
+        editor3dSubtitle = tr(isEnglish, "Buka RPF atau model lepas.", "Open an RPF or loose model.")
         return
     }
     val models = parsed.entries.filter {
-        it.kind == RpfEntryKind.RESOURCE && (it.name.endsWith(".yft", true) || it.name.endsWith(".ydd", true))
+        it.kind == RpfEntryKind.RESOURCE && ModelFileKind.fromName(it.name) != null
     }.sortedBy { it.name.lowercase(Locale.US) }
     val ytds = parsed.entries.filter {
         it.kind == RpfEntryKind.RESOURCE && it.name.endsWith(".ytd", true)
@@ -993,7 +995,11 @@ internal fun RpfEditorController.refreshEditor3dList() {
 }
 
 internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
-    if (blockedByAutoRebuild()) return
+    if (blockedByAutoRebuild() || progress != null) return
+    val kind = ModelFileKind.fromName(entry.name) ?: return toast(
+        "Format model tidak didukung.", "Unsupported model format.")
+    if (entry.kind != RpfEntryKind.RESOURCE) return toast(
+        "File bukan resource RSC7.", "Entry is not an RSC7 resource.")
     if (entry.encrypted) {
         toast("Entry terenkripsi belum didukung.", "Encrypted entries are not supported yet.")
         return
@@ -1006,17 +1012,24 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
     val nestedSource = currentArchiveFile
     val topUri = selectedUri
     val stagedModel = stagedReplacements[entry.displayPath]
-    val base = entry.name.removeSuffix(".yft").removeSuffix(".YFT").removeSuffix(".ydd").removeSuffix(".YDD")
-    val pairNames = listOf("$base.ytd", "${base.removeSuffix("_hi")}.ytd", "${base.removeSuffix("_hi")}+hi.ytd")
+    val base = entry.name.substringBeforeLast('.')
+    val pairNames = ModelPreviewInput.pairedYtdNames(entry.name)
     val pairEntry = archiveSnap?.entries?.firstOrNull { e ->
-        e.path == entry.path && pairNames.any { it.equals(e.name, ignoreCase = true) }
+        e.kind == RpfEntryKind.RESOURCE && !e.encrypted && e.path == entry.path &&
+            pairNames.any { it.equals(e.name, ignoreCase = true) }
     }
     val levelSnaps = archiveStack.map { Triple(it.archive, it.sourceFile, LinkedHashMap(it.stagedReplacements)) }
     val currentStaged = LinkedHashMap(stagedReplacements)
 
-    fun readEntryFrom(source: File?, e: Rpf7Entry, staged: File?): ByteArray {
-        if (staged != null && staged.isFile) return staged.readBytes()
-        require(e.storedSize <= 256L * 1024 * 1024) { "File > 256 MB." }
+    fun readEntryFrom(source: File?, e: Rpf7Entry, staged: File?,
+                      limit: Long = 256L * 1024 * 1024): ByteArray {
+        require(limit > 0) { "Preview size limit reached." }
+        if (staged != null && staged.isFile) {
+            require(staged.length() <= limit) { "File exceeds preview size limit." }
+            return staged.readBytes()
+        }
+        val storedLength = if (e.kind == RpfEntryKind.BINARY && e.storedSize == 0L) e.uncompressedSize else e.storedSize
+        require(storedLength <= limit) { "File exceeds preview size limit." }
         val temp = File(cacheDir, "model3d_${System.nanoTime()}.bin")
         try {
             FileOutputStream(temp).use { out ->
@@ -1025,6 +1038,7 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
                     ?: throw IllegalStateException("Sumber arsip tidak tersedia.")
                 src.use { pfd -> Rpf7Archive.extractEntry(pfd, e, out) }
             }
+            require(temp.length() <= limit) { "Extracted file exceeds preview size limit." }
             return temp.readBytes()
         } finally { temp.delete() }
     }
@@ -1032,8 +1046,12 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
     progress = ProgressState(tr(isEnglish, "Memuat model 3D…", "Loading 3D model…"), entry.name)
     worker.execute {
         try {
-            val modelBytes = readEntryFrom(nestedSource, entry, stagedModel)
+            val budget = if (kind == ModelFileKind.YDR) ModelPreviewInput.Budget() else null
+            val modelBytes = readEntryFrom(nestedSource, entry, stagedModel,
+                budget?.remainingInputBytes?.toLong() ?: 256L * 1024 * 1024)
+            budget?.accept(modelBytes, kind.resourceVersion)
             val ytdBytesList = mutableListOf<ByteArray>()
+            var skippedPairs = 0
             var ytdTotal = 0L
             val seenYtd = mutableSetOf<String>()
             val seenNested = mutableSetOf<String>()
@@ -1089,8 +1107,25 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
                 }
             }
 
-            if (archiveSnap != null) collectYtd(archiveSnap, nestedSource, currentStaged, 0, true)
-            for (lvl in levelSnaps.asReversed()) collectYtd(lvl.first, lvl.second, lvl.third, 0, false)
+            if (budget != null) {
+                // First-pass YDR preview only loads same-directory named companions.
+                // Broader cross-archive texture resolution is a later milestone.
+                val companions = archiveSnap?.entries.orEmpty().filter { e ->
+                    e.kind == RpfEntryKind.RESOURCE && !e.encrypted && e.path == entry.path &&
+                        pairNames.any { it.equals(e.name, true) }
+                }.sortedBy { e -> pairNames.indexOf(e.name.lowercase(Locale.ROOT)) }
+                for (ye in companions.take(ModelPreviewInput.MAX_YTD_FILES)) {
+                    try {
+                        val bytes = readEntryFrom(nestedSource, ye, currentStaged[ye.displayPath],
+                            budget.remainingInputBytes.toLong())
+                        budget.accept(bytes, 13)
+                        ytdBytesList.add(bytes)
+                    } catch (_: Exception) { skippedPairs++ }
+                }
+            } else {
+                if (archiveSnap != null) collectYtd(archiveSnap, nestedSource, currentStaged, 0, true)
+                for (lvl in levelSnaps.asReversed()) collectYtd(lvl.first, lvl.second, lvl.third, 0, false)
+            }
 
             val modelBase = base.removeSuffix("_hi").lowercase(Locale.US)
             val archivesToSearch = buildList {
@@ -1104,7 +1139,7 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
                 }
                 return null
             }
-            val paintCombos = try {
+            val paintCombos = if (kind == ModelFileKind.YDR) emptyList() else try {
                 val combos = mutableListOf<IntArray>()
                 val meta = readMetaText("carvariations.meta")
                 if (meta != null) {
@@ -1141,7 +1176,7 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
                 combos
             } catch (_: Throwable) { emptyList() }
 
-            val wheelScales = try {
+            val wheelScales = if (kind == ModelFileKind.YDR) null else try {
                 val meta = readMetaText("vehicles.meta")
                 var found: FloatArray? = null
                 if (meta != null) {
@@ -1167,14 +1202,17 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
 
             val paintRgb = paintCombos.firstOrNull()?.let { intArrayOf(it[0], it[1]) }
             val wheelRgb = paintCombos.firstOrNull()?.getOrElse(2) { -1 } ?: -1
-            val model = YftModel.parse(modelBytes, ytdBytesList, paintRgb, wheelScales, wheelRgb)
+            val model = YftModel.parse(modelBytes, ytdBytesList, paintRgb, wheelScales, wheelRgb,
+                fileKind = kind)
             onUi {
                 progress = null
                 modelViewer = ModelViewerState(
                     entry = entry,
                     pairEntry = pairEntry,
+                    fileKind = kind,
                     title = entry.name,
-                    subtitle = "${model.visibleParts} parts • ${model.ytdTextureCount} tex",
+                    subtitle = "${kind.name} • ${model.visibleParts} parts • ${model.textures.size} tex" +
+                        (if (skippedPairs > 0) " • $skippedPairs YTD skipped" else ""),
                     model = model,
                     isPed = model.isPed,
                     paintCombos = paintCombos,

@@ -33,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,12 +55,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.gusndem.gta5tools.rpfeditor.ModelGlView
+import com.gusndem.gta5tools.rpfeditor.ModelFileKind
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
 
 @Composable
 internal fun Editor3DScreen(
     controller: RpfEditorController,
     onOpenRpfFor3D: () -> Unit,
+    onOpenLooseModel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val en = controller.isEnglish
@@ -85,9 +88,9 @@ internal fun Editor3DScreen(
                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
-                Text(tr(en, "Penampil 3D", "3D Viewer"), style = MaterialTheme.typography.titleLarge)
+                Text(tr(en, "3D Studio", "3D Studio"), style = MaterialTheme.typography.titleLarge)
                 Text(
-                    text = tr(en, "Buka arsip .rpf kendaraan atau ped untuk melihat model 3D.", "Open a vehicle or ped .rpf archive to preview 3D models."),
+                    text = tr(en, "Buka RPF atau model YFT, YDD, dan YDR.", "Open an RPF or a YFT, YDD, or YDR model."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -101,6 +104,15 @@ internal fun Editor3DScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(tr(en, "Buka RPF", "Open RPF"))
                 }
+                OutlinedButton(onClick = onOpenLooseModel,
+                    modifier = Modifier.testTag("open_loose_model_button")) {
+                    Icon(Icons.Rounded.ViewInAr, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(tr(en, "Buka model lepas", "Open loose model"))
+                }
+                Text(tr(en, "Pilih satu model dan YTD pendamping (opsional). Hanya preview.",
+                    "Choose one model and optional companion YTDs. Preview only."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         return
@@ -137,12 +149,17 @@ internal fun Editor3DScreen(
                 }
             }
         }
+        OutlinedButton(onClick = onOpenLooseModel,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                .testTag("open_loose_model_button")) {
+            Text(tr(en, "Buka model lepas", "Open loose model"))
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         if (parts.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    tr(en, "Tidak ada file .yft, .ydd, atau .ytd di arsip ini.", "No .yft, .ydd, or .ytd files found here."),
+                    tr(en, "Tidak ada file YFT, YDD, YDR, atau YTD di arsip ini.", "No YFT, YDD, YDR, or YTD files found here."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -224,6 +241,8 @@ internal fun ModelViewerOverlay(
     val en = controller.isEnglish
     val context = LocalContext.current
     val glView = remember { ModelGlView(context) }
+    val archiveEntry = state.entry
+    val previewOnly = archiveEntry == null || state.fileKind == ModelFileKind.YDR
 
     BackHandler(onBack = onClose)
 
@@ -291,7 +310,7 @@ internal fun ModelViewerOverlay(
                         ) {
                             Text("Outfit ${state.pedModelIndex + 1}/${state.pedModelCount}")
                         }
-                    } else if (!state.isPed && state.paintCombos.isNotEmpty()) {
+                    } else if (state.fileKind == ModelFileKind.YFT && state.paintCombos.isNotEmpty()) {
                         FilledTonalButton(
                             onClick = {
                                 val next = (state.paintIndex + 1) % state.paintCombos.size
@@ -306,7 +325,7 @@ internal fun ModelViewerOverlay(
                             Text(tr(en, "Warna", "Color") + " ${state.paintIndex + 1}/${state.paintCombos.size}")
                         }
                     }
-                    if (!state.isPed && state.liveryTextures.isNotEmpty()) {
+                    if (state.fileKind == ModelFileKind.YFT && state.liveryTextures.isNotEmpty()) {
                         FilledTonalButton(
                             onClick = {
                                 val next = (state.liveryIndex + 1) % (state.liveryTextures.size + 1)
@@ -319,21 +338,29 @@ internal fun ModelViewerOverlay(
                         }
                     }
                 }
-                Row(
+                if (state.model.missingTextures.isNotEmpty()) {
+                    Text(tr(en, "${state.model.missingTextures.size} tekstur tidak tersedia",
+                        "${state.model.missingTextures.size} textures unavailable"),
+                        color = Color(0xFFFBBF24), style = MaterialTheme.typography.bodySmall)
+                }
+                if (previewOnly) Text(tr(en, "Mode preview • file asli tidak diubah",
+                    "Preview mode • original files unchanged"),
+                    color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+                if (archiveEntry != null) Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    TextButton(onClick = { onExtractModel(state.entry) }, modifier = Modifier.weight(1f)) {
+                    TextButton(onClick = { onExtractModel(archiveEntry) }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                         Spacer(Modifier.width(4.dp))
                         Text(tr(en, "Ekstrak", "Extract"), color = Color.White)
                     }
-                    TextButton(onClick = { onReplaceModel(state.entry) }, modifier = Modifier.weight(1f)) {
+                    if (!previewOnly) TextButton(onClick = { onReplaceModel(archiveEntry) }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                         Spacer(Modifier.width(4.dp))
                         Text("Replace", color = Color.White)
                     }
-                    if (state.pairEntry != null) {
+                    if (!previewOnly && state.pairEntry != null) {
                         TextButton(onClick = { onEditPairYtd(state.pairEntry) }, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                             Spacer(Modifier.width(4.dp))
