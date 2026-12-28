@@ -21,6 +21,10 @@ internal object OivManagerPolicy {
         return BatchOutcome(completed, ids.size)
     }
 
+    /** Removing an older prefix preserves the state represented by all newer restore journals. */
+    fun canMakePermanent(ids: List<String>, id: String): Boolean =
+        ids.isNotEmpty() && ids.distinct().size == ids.size && ids.first() == id
+
     /** Logical file bytes retained on disk (not filesystem block allocation or ZIP size). */
     fun retainedBytes(root: File): Long? {
         if (!root.exists()) return null

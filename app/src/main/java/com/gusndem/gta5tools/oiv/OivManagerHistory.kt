@@ -14,7 +14,7 @@ internal class OivManagerHistory(private val root: File) {
         private const val MAX_BYTES = 1024L * 1024L
     }
 
-    enum class Kind { INSTALL, RESTORE }
+    enum class Kind { INSTALL, RESTORE, PERMANENT }
     data class Event(val kind: Kind, val title: String, val mode: String, val at: Long,
                      val actionCount: Int)
     data class Snapshot(val events: List<Event> = emptyList(), val warning: String? = null)

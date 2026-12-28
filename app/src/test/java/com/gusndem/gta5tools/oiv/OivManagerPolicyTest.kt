@@ -34,6 +34,16 @@ class OivManagerPolicyTest {
         } catch (_: IllegalArgumentException) { }
     }
 
+    @Test fun onlyOldestRestoreLayerCanBecomePermanent() {
+        assertTrue(OivManagerPolicy.canMakePermanent(listOf("a", "b", "c"), "a"))
+        assertFalse(OivManagerPolicy.canMakePermanent(listOf("a", "b", "c"), "c"))
+        assertFalse(OivManagerPolicy.canMakePermanent(listOf("a", "b", "c"), "b"))
+        assertTrue(OivManagerPolicy.canMakePermanent(listOf("b", "c"), "b"))
+        assertTrue(OivManagerPolicy.canMakePermanent(listOf("c"), "c"))
+        assertFalse(OivManagerPolicy.canMakePermanent(emptyList(), "c"))
+        assertFalse(OivManagerPolicy.canMakePermanent(listOf("a", "a"), "a"))
+    }
+
     @Test fun retainedSizeCountsLocalFilesAndUnknownTotalsStayUnknown() {
         val root = java.nio.file.Files.createTempDirectory("oiv-size-test").toFile()
         try {

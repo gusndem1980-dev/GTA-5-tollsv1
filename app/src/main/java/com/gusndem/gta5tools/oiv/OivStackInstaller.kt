@@ -38,7 +38,12 @@ internal class OivStackInstaller(
     data class RestoreResult(val title: String, val mode: String, val historyWarning: String?)
     data class RestoreAllResult(val outcome: OivManagerPolicy.BatchOutcome, val failedTitle: String?,
                                 val historyWarnings: List<String>)
-    data class ManagerSnapshot(val items: List<Item>, val history: OivManagerHistory.Snapshot)
+    data class PermanentItem(val id: String, val title: String, val mode: String, val at: Long,
+                             val rootName: String?, val cleanupPending: Boolean, val remainingBytes: Long?)
+    data class PermanentResult(val title: String, val releasedBytes: Long?, val cleanupPending: Boolean,
+                               val warnings: List<String>)
+    data class ManagerSnapshot(val items: List<Item>, val history: OivManagerHistory.Snapshot,
+                               val permanent: List<PermanentItem>)
 
     private val managerHistory = OivManagerHistory(root)
 
@@ -60,6 +65,20 @@ internal class OivStackInstaller(
         }
     }
 
+    private data class PermanentRecord(val id: String, val dir: File, val meta: JSONObject,
+                                       val legacy: Boolean) {
+        fun title(): String = meta.optString("title", id)
+        fun mode(): String = meta.optString("mode", "unknown")
+        fun remainingFiles(): List<File> = if (legacy) {
+            requireNotNull(dir.listFiles()) { "Cannot read remaining backup files" }
+                .filter { it.name != "entry.json" }
+        } else listOf(File(dir, "backup")).filter { it.exists() }
+    }
+
+    private fun validPermanent(meta: JSONObject?): Boolean =
+        meta != null && meta.optString("state") == "permanent" &&
+            meta.optInt("permanentVersion") == 1 && meta.optLong("permanentAt", 0L) > 0L
+
     private fun readJson(file: File): JSONObject? =
         if (!file.isFile) null else runCatching { JSONObject(file.readText()) }.getOrNull()
 
@@ -80,7 +99,7 @@ internal class OivStackInstaller(
     /** A missing journal after staging/restore is safe to ignore; an active missing journal is not. */
     private fun records(): List<Record> = buildList {
         val legacyJournal = File(legacyHome, "transaction.json")
-        if (legacyJournal.isFile) {
+        if (legacyJournal.isFile && !validPermanent(readJson(File(legacyHome, "entry.json")))) {
             val j = readJson(legacyJournal)
             // Old safe-mode installs have no durable completion marker. Recover them first.
             val active = validActive(j) && j?.optString("mode") == "fast"
@@ -91,6 +110,9 @@ internal class OivStackInstaller(
             val home = File(dir, "backup")
             val journalFile = File(home, "transaction.json")
             val meta = readJson(metaFile)
+            // Once an explicit permanent marker is durable this is no longer a restore layer,
+            // even if the process stopped before cleaning its private backup payload.
+            if (validPermanent(meta)) continue
             val j = readJson(journalFile)
             val phase = meta?.optString("state") ?: ""
             if (!journalFile.exists() && (phase == "installing" || phase == "restoring" ||
@@ -118,8 +140,30 @@ internal class OivStackInstaller(
             record.meta?.optLong("installedAt", 0L)?.takeIf { it > 0 }, bytes, changes)
     }
 
+    private fun permanentRecords(): List<PermanentRecord> = buildList {
+        val legacy = readJson(File(legacyHome, "entry.json"))
+        if (validPermanent(legacy)) add(PermanentRecord("legacy", legacyHome, requireNotNull(legacy), true))
+        for (dir in directories()) {
+            val meta = readJson(File(dir, "entry.json"))
+            if (validPermanent(meta)) add(PermanentRecord(dir.name, dir, requireNotNull(meta), false))
+        }
+    }
+
+    private fun remainingBytes(record: PermanentRecord): Long? = runCatching {
+        OivManagerPolicy.totalBytes(record.remainingFiles().map(OivManagerPolicy::retainedBytes))
+    }.getOrNull()
+
+    private fun permanentItem(record: PermanentRecord): PermanentItem {
+        val pending = runCatching { record.remainingFiles().isNotEmpty() }.getOrDefault(true)
+        val rootName = record.meta.optString("root").takeIf { it.isNotBlank() }
+            ?.let { runCatching { Uri.parse(it).lastPathSegment }.getOrNull() }
+        return PermanentItem(record.id, record.title(), record.mode(), record.meta.getLong("permanentAt"),
+            rootName, pending, remainingBytes(record))
+    }
+
     fun managerSnapshot(): ManagerSnapshot = synchronized(lock) {
-        ManagerSnapshot(records().map(::item), managerHistory.snapshot())
+        ManagerSnapshot(records().map(::item), managerHistory.snapshot(),
+            permanentRecords().map(::permanentItem).sortedByDescending { it.at })
     }
 
     private fun syncDirectory(dir: File) {
@@ -322,6 +366,79 @@ internal class OivStackInstaller(
                 .historyWarning?.let { warnings.add(it) }
         }
         RestoreAllResult(outcome, outcome.failedId?.let { names[it] }, warnings.toList())
+    }
+
+    private fun permanenceKey(row: JSONObject): String {
+        val uri = Uri.parse(row.getString("uri"))
+        // Archive engines also support local file URIs (e.g. private synthetic test archives).
+        // Actual OIV installs still resolve SAF tree documents through the existing resolver.
+        return if (uri.scheme == ContentResolver.SCHEME_FILE)
+            "file\u0000" + File(requireNotNull(uri.path)).canonicalPath else documentKey(uri)
+    }
+
+    /** Remove only private backup files after a durable, explicit permanent marker exists. */
+    private fun cleanPermanent(record: PermanentRecord, markerAlreadyDurable: Boolean): PermanentResult {
+        val before = remainingBytes(record)
+        val warnings = mutableListOf<String>()
+        try {
+            require(validPermanent(record.meta)) { "Missing permanent marker" }
+            // On a retry, re-sync the marker before deleting any remaining backup files.
+            if (!markerAlreadyDurable) writeMeta(record.dir, record.meta)
+            for (file in record.remainingFiles()) {
+                require(file.deleteRecursively()) { "Cannot remove remaining backup: ${file.name}" }
+            }
+            syncDirectory(record.dir)
+        } catch (e: Exception) {
+            warnings.add("Backup cleanup incomplete: ${e.message ?: e.javaClass.simpleName}")
+        }
+        val pending = runCatching { record.remainingFiles().isNotEmpty() }.getOrDefault(true)
+        val after = remainingBytes(record)
+        val released = if (before != null && after != null && before >= after) before - after else null
+        return PermanentResult(record.title(), released, pending, warnings)
+    }
+
+    /** Commit only the oldest restorable layer. No original RPF writes, restore or rebuild. */
+    fun makePermanent(id: String, onProgress: (String) -> Unit): PermanentResult = synchronized(lock) {
+        val prior = records()
+        require(OivManagerPolicy.canMakePermanent(prior.map { it.id }, id)) {
+            "Make the oldest installed package permanent first"
+        }
+        require(prior.all { it.active && it.journal != null }) {
+            "Recover pending or unreadable backups before making a package permanent"
+        }
+        val entry = prior.first()
+        val affectedKeys = entry.targets().map(::permanenceKey).toSet()
+        val owners = OivStackPolicy.latestOwners(prior.map { record ->
+            OivStackPolicy.Layer(record.id, record.targets().map(::permanenceKey).toSet())
+        })
+        // Verify the newest known state for each involved archive before giving up
+        // recovery data. An older layer's own installed hash is stale when covered.
+        for (archive in affectedKeys) {
+            val owner = prior.single { it.id == owners.getValue(archive) }
+            onProgress("Verifying archive from ${owner.title()} before permanent commit")
+            owner.engine.verifyInstalledTarget(owner.targets().single { permanenceKey(it) == archive })
+        }
+        val title = entry.title()
+        val mode = entry.mode()
+        val count = (entry.meta?.optInt("actionCount", 0) ?: 0).coerceAtLeast(0)
+        val at = System.currentTimeMillis()
+        val dir = entry.dir ?: legacyHome
+        // Retain only a small informational record; no payload, restore data or active journal.
+        val marker = JSONObject().put("state", "permanent").put("permanentVersion", 1)
+            .put("title", title).put("mode", mode).put("permanentAt", at).put("actionCount", count)
+        entry.meta?.optString("root")?.takeIf { it.isNotBlank() }?.let { marker.put("root", it) }
+        writeMeta(dir, marker)
+        val record = PermanentRecord(entry.id, dir, marker, entry.dir == null)
+        val result = cleanPermanent(record, markerAlreadyDurable = true)
+        val warning = managerHistory.append(OivManagerHistory.Event(OivManagerHistory.Kind.PERMANENT,
+            title, mode, at, count))
+        result.copy(warnings = result.warnings + listOfNotNull(warning))
+    }
+
+    /** Retry deleting already-discarded backup payloads. Never restores or writes game archives. */
+    fun cleanupPermanent(id: String): PermanentResult = synchronized(lock) {
+        val record = permanentRecords().singleOrNull { it.id == id } ?: error("Permanent record not found")
+        cleanPermanent(record, markerAlreadyDurable = false)
     }
 
     fun export(id: String, uri: Uri, onProgress: (String) -> Unit): Int = synchronized(lock) {

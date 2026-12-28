@@ -136,6 +136,105 @@ class OivManagerInstrumentedTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun makeOldestPermanentKeepsGameBytesAndNewerRestoreReturnsToPermanentState() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "oiv-permanent-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val stack = File(root, "stack").apply { mkdirs() }
+            val target = archive(root, "shared")
+            val original = target.readBytes()
+            val a = layer(context, stack, target, 1, "Mod A")
+            val afterA = target.readBytes()
+            val b = layer(context, stack, target, 2, "Mod B")
+            val afterB = target.readBytes()
+            val manager = OivStackInstaller(context.contentResolver, stack, File(root, "legacy"), root)
+            try {
+                manager.makePermanent(b.id) { }
+                fail("Newer backup removed before the older layer")
+            } catch (_: IllegalArgumentException) { }
+            assertTrue(File(b.dir, "backup/transaction.json").exists())
+            assertArrayEquals(afterB, target.readBytes())
+
+            val result = manager.makePermanent(a.id) { }
+            assertFalse(result.cleanupPending)
+            assertTrue((result.releasedBytes ?: 0L) > 0L)
+            assertTrue(result.warnings.isEmpty())
+            assertFalse(File(a.dir, "backup").exists())
+            assertTrue(File(a.dir, "entry.json").exists())
+            assertArrayEquals(afterB, target.readBytes())
+            val snapshot = manager.managerSnapshot()
+            assertEquals(listOf(b.id), snapshot.items.map { it.id })
+            assertEquals(listOf(a.id), snapshot.permanent.map { it.id })
+            assertEquals(OivManagerHistory.Kind.PERMANENT, snapshot.history.events.first().kind)
+
+            // Simulate interrupted cleanup with a durable permanent marker: leftover private
+            // backup is not a restore layer and can be removed without touching the game.
+            val residue = File(a.dir, "backup").apply { mkdirs() }
+            File(residue, "leftover.bin").writeBytes(ByteArray(23))
+            val pending = manager.managerSnapshot()
+            assertEquals(listOf(b.id), pending.items.map { it.id })
+            assertTrue(pending.permanent.single().cleanupPending)
+            assertEquals(23L, pending.permanent.single().remainingBytes ?: -1L)
+            assertFalse(manager.cleanupPermanent(a.id).cleanupPending)
+            assertFalse(residue.exists())
+            assertArrayEquals(afterB, target.readBytes())
+
+            val restored = manager.restoreAll(listOf(b.id)) { }
+            assertEquals(1, restored.outcome.completed)
+            assertArrayEquals(afterA, target.readBytes())
+            assertFalse(original.contentEquals(target.readBytes()))
+            val reopened = OivStackInstaller(context.contentResolver, stack, File(root, "legacy"), root)
+            assertTrue(reopened.managerSnapshot().items.isEmpty())
+            assertEquals("Mod A", reopened.managerSnapshot().permanent.single().title)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun unknownCurrentArchiveBlocksPermanentBeforeBackupDeletion() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "oiv-permanent-conflict-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val stack = File(root, "stack").apply { mkdirs() }
+            val target = archive(root, "shared")
+            val a = layer(context, stack, target, 1, "A")
+            val b = layer(context, stack, target, 2, "B")
+            val offset = b.plan.getJSONArray("slots").getJSONObject(0).getLong("offset")
+            RandomAccessFile(target, "rw").use { it.seek(offset); it.write(0xff) }
+            val corrupt = target.readBytes()
+            val manager = OivStackInstaller(context.contentResolver, stack, File(root, "legacy"), root)
+            try {
+                manager.makePermanent(a.id) { }
+                fail("Backup discarded despite external archive change")
+            } catch (_: IllegalArgumentException) { }
+            val snapshot = manager.managerSnapshot()
+            assertEquals(listOf(a.id, b.id), snapshot.items.map { it.id })
+            assertTrue(snapshot.permanent.isEmpty())
+            assertTrue(File(a.dir, "backup/transaction.json").exists())
+            assertTrue(File(b.dir, "backup/transaction.json").exists())
+            assertArrayEquals(corrupt, target.readBytes())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun legacyFastBackupCanBecomePermanentWithoutDeletingItsMarker() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "oiv-permanent-legacy-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val stack = File(root, "stack").apply { mkdirs() }
+            val target = archive(root, "legacy")
+            val a = layer(context, stack, target, 1, "Legacy Mod", oldMetadata = true)
+            val installed = target.readBytes()
+            val legacy = File(root, "legacy-backup")
+            assertTrue(File(a.dir, "backup").renameTo(legacy))
+            assertTrue(a.dir.deleteRecursively())
+            val manager = OivStackInstaller(context.contentResolver, stack, legacy, root)
+            assertEquals("legacy", manager.managerSnapshot().items.single().id)
+            assertFalse(manager.makePermanent("legacy") { }.cleanupPending)
+            assertEquals(setOf("entry.json"), legacy.listFiles()!!.map { it.name }.toSet())
+            assertArrayEquals(installed, target.readBytes())
+            assertTrue(manager.managerSnapshot().items.isEmpty())
+            assertEquals("legacy", manager.managerSnapshot().permanent.single().id)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun historyPersistsAndCorruptionDoesNotOverwriteIt() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "oiv-history-${System.nanoTime()}").apply { mkdirs() }

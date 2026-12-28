@@ -60,6 +60,8 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
         private set
     var history by mutableStateOf(OivManagerHistory.Snapshot())
         private set
+    var permanentPackages by mutableStateOf<List<OivStackInstaller.PermanentItem>>(emptyList())
+        private set
     var stackReadable by mutableStateOf(false)
         private set
     val canInstall: Boolean get() = stackReadable && installedPackages.all { it.active }
@@ -94,6 +96,7 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
             val snapshot = withContext(Dispatchers.IO) { installer.managerSnapshot() }
             installedPackages = snapshot.items
             history = snapshot.history
+            permanentPackages = snapshot.permanent
             if (inspection?.stackIds != installedPackages.map { it.id }) inspection = null
             stackReadable = true
         } catch (e: Exception) {
@@ -258,6 +261,29 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    fun makePermanent(id: String) {
+        if (busy || !canRestoreAll || !OivManagerPolicy.canMakePermanent(installedPackages.map { it.id }, id)) return
+        inspection = null
+        runTask {
+            val result = installer.makePermanent(id, ::progress)
+            permanentMessage(result)
+        }
+    }
+
+    fun cleanupPermanent(id: String) {
+        if (busy || !stackReadable || permanentPackages.none { it.id == id && it.cleanupPending }) return
+        runTask { permanentMessage(installer.cleanupPermanent(id)) }
+    }
+
+    private fun permanentMessage(result: OivStackInstaller.PermanentResult): String {
+        val size = result.releasedBytes?.let { Formatter.formatFileSize(getApplication<Application>(), it) }
+            ?: "unknown"
+        val state = if (result.cleanupPending) "Backup cleanup incomplete; retry remaining cleanup."
+            else "Backup removed."
+        return (listOf("Permanent: ${result.title}. $state Released backup bytes: $size. Game archive not modified.")
+            + result.warnings).joinToString(" ")
+    }
+
     fun prepareExport(id: String): String {
         pendingExportId = id
         return "OIV-backup-${System.currentTimeMillis()}.zip"
@@ -330,6 +356,8 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
     var confirmAll by remember { mutableStateOf(false) }
     var detailId by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf(false) }
+    var permanentId by remember { mutableStateOf<String?>(null) }
+    var cleanupId by remember { mutableStateOf<String?>(null) }
     val pack = model.pack
     val inspection = model.inspection
     val ready = !model.busy && model.canInstall && model.tree != null &&
@@ -460,9 +488,14 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                     else tr("Daftar paket tidak dapat dibaca", "Cannot read packages"))
                 val total = if (model.stackReadable) OivManagerPolicy.totalBytes(model.installedPackages.map { it.backupBytes }) else null
                 Text(tr("Total backup aktif: ${bytes(total)}", "Total active backup: ${bytes(total)}"))
+                val leftovers = model.permanentPackages.filter { it.cleanupPending }
+                if (leftovers.isNotEmpty()) Text(tr(
+                    "Sisa backup permanen: ${bytes(OivManagerPolicy.totalBytes(leftovers.map { it.remainingBytes }))}",
+                    "Remaining permanent backup: ${bytes(OivManagerPolicy.totalBytes(leftovers.map { it.remainingBytes }))}"),
+                    color = MaterialTheme.colorScheme.error)
                 if (model.installedPackages.isNotEmpty()) {
-                    Text(tr("Restore mulai dari paket terbaru. Target sama mengikuti mod terbaru.",
-                        "Restore newest first. Latest mod wins for matching targets."),
+                    Text(tr("Restore mulai dari paket terbaru. Jadikan permanen mulai dari paket terlama.",
+                        "Restore newest first. Make permanent oldest first."),
                         style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick = { confirmAll = true },
                         enabled = !model.busy && model.canRestoreAll,
@@ -478,6 +511,7 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
             if (model.installedPackages.isNotEmpty()) {
                 items(model.installedPackages.asReversed(), key = { it.id }) { installed ->
                     val latest = installed.id == model.installedPackages.lastOrNull()?.id
+                    val oldest = installed.id == model.installedPackages.firstOrNull()?.id
                     val mode = when (installed.mode) {
                         "fast-nested" -> "Fast Nested"
                         "fast" -> "Fast Append"
@@ -519,6 +553,40 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                     }
                     if (!latest) Text(tr("Restore paket yang lebih baru dahulu.", "Restore newer packages first."),
                         style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { permanentId = installed.id },
+                        enabled = !model.busy && model.canRestoreAll && oldest,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(tr("Jadikan permanen / Hapus backup", "Make permanent / Delete backup"))
+                    }
+                    if (!oldest) Text(tr("Jadikan paket yang lebih lama permanen dahulu.",
+                        "Make older packages permanent first."), style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
+                }
+            }
+            if (model.permanentPackages.isNotEmpty()) {
+                item {
+                    Text(tr("Riwayat permanen (${model.permanentPackages.size})",
+                        "Permanent history (${model.permanentPackages.size})"),
+                        style = MaterialTheme.typography.titleLarge)
+                    Text(tr("Tidak bisa di-restore otomatis. Riwayat semua root; mod permanen tidak termasuk deteksi konflik backup aktif.",
+                        "No automatic restore. History across roots; permanent mods are not included in active-backup conflict detection."),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                items(model.permanentPackages, key = { "permanent-${it.id}" }) { permanent ->
+                    Text(permanent.title, style = MaterialTheme.typography.titleMedium)
+                    Text(tr("Permanen: ${oivDate(permanent.at, english)}", "Permanent: ${oivDate(permanent.at, english)}"),
+                        style = MaterialTheme.typography.bodySmall)
+                    permanent.rootName?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (permanent.cleanupPending) {
+                        Text(tr("Sisa backup: ${bytes(permanent.remainingBytes)}",
+                            "Remaining backup: ${bytes(permanent.remainingBytes)}"),
+                            color = MaterialTheme.colorScheme.error)
+                        OutlinedButton(onClick = { cleanupId = permanent.id },
+                            enabled = !model.busy && model.stackReadable,
+                            modifier = Modifier.fillMaxWidth()) { Text(tr("Hapus sisa backup", "Delete remaining backup")) }
+                    } else Text(tr("Backup dihapus · Tidak dapat restore", "Backup deleted · No restore"),
+                        style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                 }
             }
@@ -533,6 +601,9 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
         title = { Text(tr("Konfirmasi instalasi", "Confirm installation")) },
         text = {
             val warning = buildString {
+                if (model.permanentPackages.isNotEmpty()) append(tr(
+                    "Mod yang sudah permanen tidak tercakup dalam deteksi konflik antar-backup aktif.\n\n",
+                    "Previously permanent mods are not covered by active-backup conflict detection.\n\n"))
                 if (inspection.conflictCount > 0) append(tr(
                     "${inspection.conflictCount} target konflik atau berpotensi konflik. Pada file yang sama, mod terbaru akan berlaku. Restore terbaru untuk kembali ke mod sebelumnya.\n\n",
                     "${inspection.conflictCount} targets conflict or may conflict with installed mods. Latest mod wins on matching files. Restore newest to return to the previous layer.\n\n"))
@@ -566,8 +637,8 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
         onDismissRequest = { confirmAll = false },
         title = { Text(tr("Restore semua paket?", "Restore all packages?")) },
         text = { Text(tr(
-            "Semua ${model.installedPackages.size} paket akan dipulihkan dari yang terbaru ke terlama. Backup hanya dihapus setelah restore paket tersebut terverifikasi. Bila gagal, proses berhenti dan paket yang lebih lama tidak disentuh. Ekspor backup dahulu jika diperlukan. Tutup game.",
-            "All ${model.installedPackages.size} packages will be restored newest to oldest. Each backup is removed only after that package is verified. On failure, the process stops and older packages are not attempted. Export backups first if needed. Close the game.")) },
+            "Semua ${model.installedPackages.size} paket dengan backup aktif akan dipulihkan dari yang terbaru ke terlama. Mod permanen tidak ikut dipulihkan. Backup hanya dihapus setelah restore paket tersebut terverifikasi. Bila gagal, proses berhenti dan paket yang lebih lama tidak disentuh. Ekspor backup dahulu jika diperlukan. Tutup game.",
+            "All ${model.installedPackages.size} packages with active backups will be restored newest to oldest. Permanent mods will not be restored. Each backup is removed only after that package is verified. On failure, the process stops and older packages are not attempted. Export backups first if needed. Close the game.")) },
         confirmButton = { TextButton(onClick = { confirmAll = false; model.restoreAll() }) { Text("Restore All") } },
         dismissButton = { TextButton(onClick = { confirmAll = false }) { Text(tr("Batal", "Cancel")) } })
     detailId?.let { id ->
@@ -615,5 +686,30 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = { showHistory = false }) { Text(tr("Tutup", "Close")) } })
+
+    permanentId?.let { id ->
+        val candidate = model.installedPackages.firstOrNull { it.id == id }
+        if (candidate != null) AlertDialog(
+            onDismissRequest = { permanentId = null },
+            title = { Text(tr("Jadikan permanen?", "Make permanent?")) },
+            text = { Text(tr(
+                "${candidate.title} tetap terpasang, tetapi data restore internal akan dihapus (backup saat ini: ${bytes(candidate.backupBytes)}). Hanya catatan riwayat kecil yang dipertahankan. Tindakan ini tidak dapat dibatalkan melalui aplikasi. Ekspor backup dahulu jika masih diperlukan. RPF game tidak diubah atau diperkecil. Mod yang lebih baru tetap dapat dipulihkan berurutan. Tutup game.",
+                "${candidate.title} stays installed, but its internal restore backup will be deleted (current backup: ${bytes(candidate.backupBytes)}). Only a small historical record remains. This cannot be undone in the app. Export the backup first if needed. Game RPF is not modified or compacted. Newer packages can still be restored in order. Close the game.")) },
+            confirmButton = { TextButton(onClick = { permanentId = null; model.makePermanent(id) },
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                Text(tr("Jadikan permanen", "Make permanent"))
+            } },
+            dismissButton = { TextButton(onClick = { permanentId = null }) { Text(tr("Batal", "Cancel")) } })
+    }
+    cleanupId?.let { id ->
+        AlertDialog(onDismissRequest = { cleanupId = null },
+            title = { Text(tr("Hapus sisa backup?", "Delete remaining backup?")) },
+            text = { Text(tr("Paket sudah permanen. Hapus hanya sisa file backup internal; tidak ada perubahan game.",
+                "The package is already permanent. Delete only remaining private backup files; no game changes.")) },
+            confirmButton = { TextButton(onClick = { cleanupId = null; model.cleanupPermanent(id) }) {
+                Text(tr("Hapus", "Delete"))
+            } },
+            dismissButton = { TextButton(onClick = { cleanupId = null }) { Text(tr("Batal", "Cancel")) } })
+    }
 
 }
