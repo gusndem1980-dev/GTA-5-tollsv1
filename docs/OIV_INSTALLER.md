@@ -91,6 +91,8 @@ It does not import StefanT's source, game assets, encryption keys, native hooks,
 - User-reported V5.1/V5.2 device verification (2026-12-28): remembered root selection works; backup deletion released the intended backup data; displayed game RPF size remained as before deletion; installed mod worked in-game. The result confirms functional permanence without RPF size change, but does not independently prove byte equality or explicitly confirm restoring a newer overlapping mod after committing the oldest layer. V5.2 GitHub Actions succeeded ([52212451616](https://github.com/gusndem1980-dev/GTA-5-tollsv1/actions/runs/52212451616)).
 
 ## Limits / testing
+- Development decision (2026-12-28): defer RPF compaction. User observed stable displayed RPF sizes across install/restore in device tests and prefers preserving the verified Fast Install/Restore engine rather than adding an optional rebuild. Revisit only if repeated permanent installations produce a measurable persistent size increase. Rounded size observations do not demonstrate that Fast Append never grows an archive.
+
 - Export backups before uninstalling or clearing app data. Private backups remain available for automatic Restore until restored.
 - Only add/replace within existing RPF7 NONE/OPEN archives (including nested archives). Add may create an internal file; replace requires an existing target. No entire RPF replacement, new top-level archive, direct loose-file operation, script, XML edit, text edit, delete, or multi-OIV wrapper workflow.
 - No automatic conversion of PC assets. Unsupported or encrypted entry targets fail closed. No game-specific overlay.
