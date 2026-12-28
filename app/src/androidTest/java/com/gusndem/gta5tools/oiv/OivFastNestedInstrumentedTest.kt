@@ -11,6 +11,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
+import java.util.zip.Deflater
+import java.util.zip.DeflaterOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -33,6 +36,82 @@ class OivFastNestedInstrumentedTest {
                 Rpf7Archive.extractEntry(pfd, entry, this, file.length())
             }.toByteArray()
         }
+
+    @Test fun boundedSliceReadsChildMetadataWithoutCopy() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "rpf-slice-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val empty = File(root, "empty.rpf")
+            val b = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN)
+            b.putInt(0x52504637).putInt(1).putInt(1).putInt(0)
+            b.putInt(0).putInt(0x7FFFFF00).putInt(1).putInt(0)
+            empty.writeBytes(b.array())
+            val child = File(root, "child.rpf")
+            val payload = File(root, "data.txt").apply { writeText("payload") }
+            create(empty, child, mapOf("data.txt" to payload))
+            val container = File(root, "container.bin")
+            container.outputStream().use { out ->
+                out.write(ByteArray(512) { 0x55.toByte() })
+                child.inputStream().use { it.copyTo(out) }
+                out.write(ByteArray(512))
+            }
+            ParcelFileDescriptor.open(container, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                val parsed = Rpf7Archive.parseSlice(fd, 512L, child.length(), container.length())
+                assertEquals("data.txt", parsed.entries.single { it.index != 0 }.displayPath)
+                try {
+                    Rpf7Archive.parseSlice(fd, 512L, 16L, container.length())
+                    fail("Child read escaped the bounded slice")
+                } catch (_: IllegalArgumentException) { }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun compressedChildInspectionUsesPrivateTemporaryFile() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "rpf-compressed-scan-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val empty = File(root, "empty.rpf")
+            val b = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN)
+            b.putInt(0x52504637).putInt(1).putInt(1).putInt(0)
+            b.putInt(0).putInt(0x7FFFFF00).putInt(1).putInt(0)
+            empty.writeBytes(b.array())
+            val child = File(root, "child.rpf")
+            val payload = File(root, "data.txt").apply { writeText("payload") }
+            create(empty, child, mapOf("data.txt" to payload))
+            val parent = File(root, "parent.rpf")
+            create(empty, parent, mapOf("child.rpf" to child))
+            val entry = ParcelFileDescriptor.open(parent, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                Rpf7Archive.parse(fd, parent.length()).entries.single { it.displayPath == "child.rpf" }
+            }
+            assertEquals(0L, entry.storedSize)
+            val zipped = ByteArrayOutputStream()
+            val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
+            try {
+                DeflaterOutputStream(zipped, deflater).use { out -> child.inputStream().use { it.copyTo(out) } }
+            } finally { deflater.end() }
+            val bytes = zipped.toByteArray()
+            assertTrue(bytes.size in 1 until child.length().toInt())
+            // Synthetic legacy layout: replace raw child bytes with raw DEFLATE and set u24 stored size.
+            RandomAccessFile(parent, "rw").use { file ->
+                file.seek(entry.dataOffset)
+                file.write(bytes)
+                file.seek(16L + entry.index * 16L + 2L)
+                file.write(bytes.size and 0xff)
+                file.write((bytes.size ushr 8) and 0xff)
+                file.write((bytes.size ushr 16) and 0xff)
+            }
+            val original = parent.readBytes()
+            val actions = listOf(OivPackage.Action(listOf("parent.rpf", "child.rpf"), "data.txt", "unused", true),
+                OivPackage.Action(listOf("parent.rpf", "child.rpf"), "new.txt", "unused", true))
+            val scanner = OivTargetScanner(OivInstaller(context.contentResolver, File(root, "backup")), root)
+            val inspected = ParcelFileDescriptor.open(parent, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                scanner.scan(fd, parent.length(), "synthetic-doc", actions.withIndex().toList())
+            }
+            assertEquals(listOf(OivConflictPolicy.Kind.REPLACE, OivConflictPolicy.Kind.ADD), inspected.map { it.kind })
+            assertArrayEquals(original, parent.readBytes())
+            assertFalse(root.listFiles()!!.any { it.name.startsWith("oiv-scan-") })
+        } finally { root.deleteRecursively() }
+    }
 
     @Test fun twoLevelNestedAndDirectPatchRestoreExactParent() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -64,6 +143,25 @@ class OivFastNestedInstrumentedTest {
                 add to File(stage, "payload-1.bin").apply { writeText("added leaf") },
                 direct to File(stage, "payload-2.bin").apply { writeText("replacement parent") })
             val installer = OivInstaller(context.contentResolver, home)
+            val scanner = OivTargetScanner(installer, root)
+            val addExisting = OivPackage.Action(nestedPath, "keep.txt", "unused4", true)
+            val missingReplace = OivPackage.Action(nestedPath, "missing.txt", "unused5", false)
+            val targets = listOf(replace, add, direct, addExisting, missingReplace)
+            fun scan(actions: List<OivPackage.Action>): List<OivConflictPolicy.Target> =
+                ParcelFileDescriptor.open(parent, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                    scanner.scan(fd, parent.length(), "synthetic-doc", actions.withIndex().toList())
+                }
+            val inspected = scan(targets)
+            assertEquals(listOf(OivConflictPolicy.Kind.REPLACE, OivConflictPolicy.Kind.ADD,
+                OivConflictPolicy.Kind.REPLACE, OivConflictPolicy.Kind.REPLACE, OivConflictPolicy.Kind.BLOCKED),
+                inspected.map { it.kind })
+            assertEquals(OivConflictPolicy.key("synthetic-doc",
+                listOf("nested/middle.rpf", "deep/leaf.rpf", "old.txt")), inspected.first().exactKey)
+            assertArrayEquals(before, parent.readBytes())
+            assertFalse(root.listFiles()!!.any { it.name.startsWith("oiv-scan-") })
+            val aliasDuplicate = OivPackage.Action(
+                listOf("parent.rpf", "NESTED/MIDDLE.RPF", "DEEP/LEAF.RPF"), "OLD.TXT", "unused6", true)
+            assertTrue(OivConflictPolicy.inspect(scan(listOf(replace, aliasDuplicate)), emptyList()).blocked)
             val fast = OivFastAppend(context.contentResolver, home)
             var nestedBuildCount = 0
             val plan = fast.prepare("parent.rpf", Uri.fromFile(parent), listOf(replace, add, direct), payloads,
@@ -81,6 +179,7 @@ class OivFastNestedInstrumentedTest {
             assertEquals(setOf("parent.rpf/nested/middle.rpf/deep/leaf.rpf/old.txt", "parent.rpf/top.txt"),
                 exports.map { it.path }.toSet())
             fast.apply(plan)
+            assertEquals(OivConflictPolicy.Kind.REPLACE, scan(listOf(add)).single().kind)
             assertArrayEquals(payloads.getValue(direct).readBytes(), extract(parent, "top.txt"))
             assertArrayEquals(keep.readBytes(), extract(parent, "keep.txt"))
             val installedMiddle = File(root, "installed-middle.rpf").apply { writeBytes(extract(parent, "nested/middle.rpf")) }
@@ -91,6 +190,7 @@ class OivFastNestedInstrumentedTest {
             stage.deleteRecursively() // same cleanup after a successful install
             fast.restore(plan, "active")
             assertArrayEquals(before, parent.readBytes())
+            assertEquals(OivConflictPolicy.Kind.ADD, scan(listOf(add)).single().kind)
         } finally { root.deleteRecursively() }
     }
 }

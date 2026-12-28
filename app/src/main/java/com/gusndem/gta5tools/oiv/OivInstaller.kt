@@ -46,13 +46,29 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
         if (it.equals("x64", true)) "android" else it
     }
 
-    private fun selectEntry(entries: List<Rpf7Entry>, path: String): Rpf7Entry? {
+    internal fun selectEntry(entries: List<Rpf7Entry>, path: String): Rpf7Entry? {
         fun find(p: String): Rpf7Entry? {
             val matching = entries.filter { it.index != 0 && it.displayPath.equals(p, true) }
             require(matching.size <= 1) { "Ambiguous archive path: $p" }
             return matching.singleOrNull()
         }
         return find(path) ?: find(androidPath(path))
+    }
+
+    internal fun resolvedLeafPath(entries: List<Rpf7Entry>, action: OivPackage.Action,
+                                  existing: Rpf7Entry?): String {
+        var path = existing?.displayPath ?: action.target
+        val parent = action.target.substringBeforeLast('/', "")
+        if (existing == null && parent.isNotEmpty()) {
+            val actualParent = selectEntry(entries, parent)
+            if (actualParent != null) {
+                require(actualParent.kind == RpfEntryKind.DIRECTORY) { "Parent not a directory: $parent" }
+                path = actualParent.displayPath + "/" + action.target.substringAfterLast('/')
+            } else if (parent.split('/').any { it.equals("x64", true) }) {
+                error("Missing platform folder: $parent")
+            }
+        }
+        return path
     }
 
     // Resolve every directory segment in the selected SAF tree. No basename fallback.
@@ -129,17 +145,7 @@ class OivInstaller(private val resolver: ContentResolver, private val home: File
             val used = mutableSetOf<String>()
             for (action in actions.filter { it.archives.size == level + 1 }) {
                 val existing = selectEntry(archive.entries, action.target)
-                var path = existing?.displayPath ?: action.target
-                val parent = action.target.substringBeforeLast('/', "")
-                if (existing == null && parent.isNotEmpty()) {
-                    val actualParent = selectEntry(archive.entries, parent)
-                    if (actualParent != null) {
-                        require(actualParent.kind == RpfEntryKind.DIRECTORY) { "Parent not a directory: $parent" }
-                        path = actualParent.displayPath + "/" + action.target.substringAfterLast('/')
-                    } else if (parent.split('/').any { it.equals("x64", true) }) {
-                        error("Missing platform folder: $parent")
-                    }
-                }
+                val path = resolvedLeafPath(archive.entries, action, existing)
                 require(used.add(key(path))) { "Conflicting destinations: $path" }
                 val file = payloads.getValue(action)
                 if (existing != null) {

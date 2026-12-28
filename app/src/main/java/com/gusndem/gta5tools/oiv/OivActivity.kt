@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -41,10 +42,12 @@ class OivActivity : ComponentActivity() {
 internal class OivViewModel(application: Application) : AndroidViewModel(application) {
     private val resolver = application.contentResolver
     private val installer = OivStackInstaller(resolver, File(application.filesDir, "oiv-stack"),
-        File(application.filesDir, "oiv-backup"))
+        File(application.filesDir, "oiv-backup"), application.cacheDir)
     private val initialStack = runCatching { installer.items() }
     private var selected: File? = null
     var pack by mutableStateOf<OivPackage?>(null)
+        private set
+    var inspection by mutableStateOf<OivConflictPolicy.Inspection?>(null)
         private set
     var tree by mutableStateOf<Uri?>(null)
         private set
@@ -82,6 +85,7 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
     fun selectPackage(uri: Uri) {
         if (busy) return
         pack = null
+        inspection = null
         selected?.delete()
         selected = null
         runTask {
@@ -109,21 +113,40 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
             resolver.takePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             tree = uri
+            inspection = null
             status = ""
         } catch (e: Exception) {
             status = "Cannot select game folder: ${e.message}"
         }
     }
 
+    fun checkTargets() {
+        val file = selected ?: return
+        val folder = tree ?: return
+        if (busy || !canInstall || pack?.unsupported?.isNotEmpty() != false ||
+            pack?.actions?.isEmpty() != false) return
+        inspection = null
+        runTask {
+            val start = android.os.SystemClock.elapsedRealtime()
+            val result = installer.inspect(file, folder, ::progress)
+            val duration = String.format(java.util.Locale.US, "%.2f s",
+                (android.os.SystemClock.elapsedRealtime() - start) / 1000.0)
+            withContext(Dispatchers.Main) { inspection = result }
+            "Target check: ${result.rows.size} operation(s) in $duration. No game writes."
+        }
+    }
+
     fun install() {
         val file = selected ?: return
         val folder = tree ?: return
-        if (busy || !canInstall || pack?.unsupported?.isNotEmpty() != false) return
+        val approved = inspection ?: return
+        if (busy || !canInstall || approved.blocked || pack?.unsupported?.isNotEmpty() != false) return
+        inspection = null
         val mode = modifiedOnly
         val fast = fastInstall
         runTask {
             val start = android.os.SystemClock.elapsedRealtime()
-            val result = installer.install(file, folder, fast, mode, ::progress)
+            val result = installer.install(file, folder, fast, mode, approved, ::progress)
             val duration = String.format(java.util.Locale.US, "%.2f s",
                 (android.os.SystemClock.elapsedRealtime() - start) / 1000.0)
             val count = result.count
@@ -151,6 +174,7 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
     fun restore(id: String) {
         if (busy || !stackReadable || installedPackages.lastOrNull()?.id != id ||
             installedPackages.lastOrNull()?.readable != true) return
+        inspection = null
         runTask {
             val start = android.os.SystemClock.elapsedRealtime()
             val restored = installer.restoreLatest(id, ::progress)
@@ -194,8 +218,10 @@ internal class OivViewModel(application: Application) : AndroidViewModel(applica
             } finally {
                 try {
                     installedPackages = withContext(Dispatchers.IO) { installer.items() }
+                    if (inspection?.stackIds != installedPackages.map { it.id }) inspection = null
                     stackReadable = true
                 } catch (e: Exception) {
+                    inspection = null
                     stackReadable = false
                     status = "Cannot refresh OIV stack: ${e.message}; restart app before continuing"
                 } finally {
@@ -226,6 +252,9 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
     var restoreId by remember { mutableStateOf<String?>(null) }
     val pack = model.pack
+    val inspection = model.inspection
+    val ready = !model.busy && model.canInstall && model.tree != null &&
+        pack != null && pack.actions.isNotEmpty() && pack.unsupported.isEmpty()
 
     BackHandler(enabled = model.busy) { }
     Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { padding ->
@@ -247,17 +276,53 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()) { Text(tr("Pilih folder game (root)", "Choose game root folder")) }
                 Text(model.tree?.lastPathSegment ?: tr("Folder game belum dipilih", "No game folder selected"))
             }
+            if (model.busy) item {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(tr("Jangan tutup aplikasi atau jalankan game.", "Do not close the app or launch the game."))
+            }
+            if (model.status.isNotEmpty()) item { Text(model.status) }
             if (pack != null) {
                 item {
                     Text(pack.title, style = MaterialTheme.typography.titleLarge)
                     Text(tr("${pack.actions.size} operasi arsip • ${pack.unsupported.size} tidak didukung",
                             "${pack.actions.size} archive operations • ${pack.unsupported.size} unsupported"))
-                    Text(tr("Preview tujuan paket, bukan hasil validasi folder game.",
-                            "Package destination preview; game paths are validated during staging."))
+                    OutlinedButton(onClick = model::checkTargets, enabled = ready,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(if (inspection == null) tr("Periksa target & konflik", "Check targets & conflicts")
+                        else tr("Periksa ulang", "Check again"))
+                    }
+                    if (inspection == null) Text(tr("Pemeriksaan target tidak mengubah RPF.",
+                        "Target check does not modify RPFs."))
+                    else {
+                        Text("ADD: ${inspection.addCount} • REPLACE: ${inspection.replaceCount} • CONFLICT: ${inspection.conflictCount}")
+                        if (inspection.blocked) Text(tr("Ada target tidak valid. Instalasi diblokir.",
+                            "Invalid targets found. Installation blocked."), color = MaterialTheme.colorScheme.error)
+                        if (inspection.sharedArchives > 0) Text(tr(
+                            "${inspection.sharedArchives} RPF dipakai bersama. Fallback dapat memerlukan backup arsip penuh.",
+                            "${inspection.sharedArchives} shared RPF(s). Fallback may require full backup."),
+                            color = MaterialTheme.colorScheme.tertiary)
+                        if (inspection.unknownMods.isNotEmpty()) Text(tr(
+                            "Riwayat target tidak tersedia: ${inspection.unknownMods.joinToString()}. Konflik tidak bisa dipastikan.",
+                            "Target history unavailable: ${inspection.unknownMods.joinToString()}. Conflicts cannot be ruled out."),
+                            color = MaterialTheme.colorScheme.error)
+                    }
                 }
-                items(pack.actions) { action ->
-                    Text(if (action.add) "ADD / REPLACE" else "REPLACE", style = MaterialTheme.typography.labelSmall)
+                itemsIndexed(pack.actions) { index, action ->
+                    val row = inspection?.rows?.getOrNull(index)
+                    val label = row?.target?.kind?.name ?: if (action.add) "ADD / REPLACE" else "REPLACE"
+                    val conflict = row?.matches?.isNotEmpty() == true
+                    val blocked = row?.target?.kind == OivConflictPolicy.Kind.BLOCKED
+                    Text(if (conflict) "$label • CONFLICT" else label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (conflict || blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                     Text(action.destination(), style = MaterialTheme.typography.bodySmall)
+                    row?.target?.issue?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall) }
+                    row?.matches?.forEach { match ->
+                        Text(if (match.exact) tr("Konflik: ${match.title}", "Conflict: ${match.title}")
+                            else tr("Kemungkinan konflik (V3): ${match.title}", "Possible conflict (V3): ${match.title}"),
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                     HorizontalDivider()
                 }
                 items(pack.unsupported) { unsupported ->
@@ -291,17 +356,8 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                             }
                         }
                     }
-                    val previousPaths = model.installedPackages.flatMap { it.archivePaths }
-                        .map(OivStackPolicy::normalizedPath).toSet()
-                    val sharedPaths = pack.actions.map { OivStackPolicy.normalizedPath(it.archives.first()) }
-                        .toSet().intersect(previousPaths)
-                    if (sharedPaths.isNotEmpty()) Text(tr(
-                        "Kemungkinan berbagi ${sharedPaths.size} RPF dengan mod terpasang. Backup arsip penuh mungkin diperlukan.",
-                        "May share ${sharedPaths.size} RPF(s) with installed mods. Full archive backup may be required."),
-                        color = MaterialTheme.colorScheme.tertiary)
                     Button(onClick = { confirm = true },
-                        enabled = !model.busy && model.canInstall && model.tree != null &&
-                                pack.actions.isNotEmpty() && pack.unsupported.isEmpty(),
+                        enabled = ready && inspection != null && !inspection.blocked,
                         modifier = Modifier.fillMaxWidth()) { Text(tr("Install dengan backup", "Install with backup")) }
                     if (pack.unsupported.isNotEmpty()) Text(tr("Instalasi diblokir agar paket tidak terpasang sebagian.",
                         "Installation blocked to avoid a partial package."), color = MaterialTheme.colorScheme.error)
@@ -353,11 +409,6 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
                     HorizontalDivider()
                 }
             }
-            if (model.busy) item {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(tr("Jangan tutup aplikasi atau jalankan game.", "Do not close the app or launch the game."))
-            }
-            if (model.status.isNotEmpty()) item { Text(model.status) }
             item {
                 Text(tr("Tutup game saat instalasi/restore. Butuh ruang untuk backup dan hasil rebuild. Tekstur PC tidak dikonversi otomatis; gunakan aset kompatibel Android.",
                     "Close the game during install/restore. Backup and rebuild need free storage. PC textures are not converted automatically; use Android-compatible assets."),
@@ -365,9 +416,18 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
             }
         }
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+    if (confirm && inspection != null && !inspection.blocked) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text(tr("Konfirmasi instalasi", "Confirm installation")) },
-        text = { Text(if (model.fastInstall) tr(
+        text = {
+            val warning = buildString {
+                if (inspection.conflictCount > 0) append(tr(
+                    "${inspection.conflictCount} target konflik atau berpotensi konflik. Pada file yang sama, mod terbaru akan berlaku. Restore terbaru untuk kembali ke mod sebelumnya.\n\n",
+                    "${inspection.conflictCount} targets conflict or may conflict with installed mods. Latest mod wins on matching files. Restore newest to return to the previous layer.\n\n"))
+                if (inspection.unknownMods.isNotEmpty()) append(tr(
+                    "Riwayat sebagian mod lama tidak lengkap. Konflik tambahan mungkin ada.\n\n",
+                    "Some older mods lack target history. Additional conflicts may exist.\n\n"))
+            }
+            Text(warning + if (model.fastInstall) tr(
             "Mode cepat menambah data ke akhir RPF induk. Untuk target nested, hanya nested RPF yang direbuild. RPF induk dapat membesar sebesar hasil nested. Jika tidak kompatibel, fallback ke rebuild aman. Jika RPF dipakai mod lain, fallback memakai backup arsip penuh. Tutup game dan jangan edit arsip dengan tool lain.",
             "Fast mode appends data to the parent RPF. For nested targets, only affected nested archives are rebuilt; the parent can grow by the rebuilt child size. Incompatible packages use safe rebuild. Shared RPFs require full archive backup on fallback. Close the game and do not edit the archive with another tool.")
         else if (model.modifiedOnly) tr(
@@ -375,7 +435,10 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
             "File-only mode still needs temporary space for full archives and restore testing. After success, only modified originals and additions metadata remain. Restore may not be byte-identical. Shared RPFs require full archive backup. Close the game.")
         else tr("RPF asli pada folder terpilih akan diubah setelah semua hasil rebuild dan backup disiapkan. Pastikan game tertutup.",
             "Original archives in the selected folder will be changed only after all rebuilds and backups are staged. Ensure the game is closed.")) },
-        confirmButton = { TextButton(onClick = { confirm = false; model.install() }) { Text("Install") } },
+        confirmButton = { TextButton(onClick = { confirm = false; model.install() }) {
+            Text(if (inspection.conflictCount > 0 || inspection.unknownMods.isNotEmpty())
+                tr("Tetap install", "Install anyway") else "Install")
+        } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr("Batal", "Cancel")) } })
     restoreId?.let { id ->
         val title = model.installedPackages.firstOrNull { it.id == id }?.title ?: id

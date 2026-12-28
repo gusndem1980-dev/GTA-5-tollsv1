@@ -62,9 +62,23 @@ data class Rpf7Archive(
         // (Os.pread) dan hanya header + TOC + tabel nama yang dimuat ke RAM.
         // Data entry tidak pernah dimuat utuh — ekstraksi memakai streaming.
         // fileLength harus ukuran sebenarnya (Long, dari fstat), bukan dari SAF.
-        fun parse(pfd: ParcelFileDescriptor, fileLength: Long): Rpf7Archive {
-            require(fileLength >= 16L) { "Header RPF tidak lengkap atau ukuran file tidak valid: $fileLength." }
-            val header = readAt(pfd, 0L, 16).order(ByteOrder.LITTLE_ENDIAN)
+        fun parse(pfd: ParcelFileDescriptor, fileLength: Long): Rpf7Archive =
+            parseSlice(pfd, 0L, fileLength, fileLength)
+
+        /** Metadata-only parse of an uncompressed nested archive. Entry offsets remain relative
+         * to the child; callers must translate them before reading a parent descriptor. */
+        internal fun parseSlice(pfd: ParcelFileDescriptor, baseOffset: Long, fileLength: Long,
+                                containerLength: Long): Rpf7Archive {
+            require(baseOffset >= 0L && baseOffset <= containerLength &&
+                fileLength >= 16L && fileLength <= containerLength - baseOffset) {
+                "Header RPF tidak lengkap atau ukuran file tidak valid: $fileLength."
+            }
+            fun readSlice(offset: Long, size: Int): ByteBuffer {
+                require(offset >= 0L && offset <= fileLength && size >= 0 &&
+                    size.toLong() <= fileLength - offset) { "Nested RPF read outside archive" }
+                return readAt(pfd, baseOffset + offset, size)
+            }
+            val header = readSlice(0L, 16).order(ByteOrder.LITTLE_ENDIAN)
             val magic = u32(header)
             require(magic == MAGIC_RPF7) {
                 "Format belum didukung. Parser tahap ini hanya mendukung RPF7 (GTA V Legacy)."
@@ -90,8 +104,8 @@ data class Rpf7Archive(
                 "Metadata arsip terlalu besar untuk parser tahap ini."
             }
 
-            val table = readAt(pfd, 16L, tableBytesLong.toInt()).order(ByteOrder.LITTLE_ENDIAN)
-            val names = readAt(pfd, namesOffset, namesLength.toInt()).array()
+            val table = readSlice(16L, tableBytesLong.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+            val names = readSlice(namesOffset, namesLength.toInt()).array()
             val result = ArrayList<Rpf7Entry>(count.toInt())
 
             for (i in 0 until count.toInt()) {
@@ -150,7 +164,7 @@ data class Rpf7Archive(
               val offset = offsetBlocks * BLOCK_SIZE
               require(offset <= fileLength) { "Offset resource entry $i di luar arsip." }
               val resourceSize = if (encodedSize == 0xFFFFFFL) {
-                  val h = readAt(pfd, offset, 16).array()
+                  val h = readSlice(offset, 16).array()
                   (h[7].toLong() and 0xFFL) or
                       ((h[14].toLong() and 0xFFL) shl 8) or
                       ((h[5].toLong() and 0xFFL) shl 16) or
@@ -173,7 +187,7 @@ data class Rpf7Archive(
                   // RSC7 flag high nibbles also encode resource version.
                   // A matching plaintext header must not be locked by version alone.
                   encrypted = ((systemFlags ushr 28) == 9L || (graphicsFlags ushr 28) == 9L) &&
-                      !hasMatchingResourceHeader(pfd, offset, systemFlags, graphicsFlags),
+                      !hasMatchingResourceHeader(pfd, baseOffset + offset, systemFlags, graphicsFlags),
                   nameOffset = nameOffset.toLong()
               )
                     }

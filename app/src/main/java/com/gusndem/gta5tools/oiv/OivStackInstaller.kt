@@ -19,7 +19,8 @@ import java.util.UUID
 internal class OivStackInstaller(
     private val resolver: ContentResolver,
     private val root: File,
-    private val legacyHome: File
+    private val legacyHome: File,
+    private val cacheDir: File
 ) {
     companion object {
         private val lock = Any()
@@ -131,8 +132,44 @@ internal class OivStackInstaller(
     fun validateRoot(tree: Uri) = synchronized(lock) { checkRoot(tree, records()) }
 
     private fun actionKey(action: OivPackage.Action, archive: Uri): String =
-        documentKey(archive) + "\u0000" + (action.archives.drop(1) + action.target)
-            .joinToString("\u0000") { OivStackPolicy.normalizedPath(it) }
+        OivConflictPolicy.key(documentKey(archive), action.archives.drop(1) + action.target, true)
+
+    private fun history(entry: Record): OivConflictPolicy.History {
+        fun keys(name: String): Set<String>? {
+            val array = entry.meta?.optJSONArray(name) ?: return null
+            return (0 until array.length()).map { array.getString(it) }.toSet().takeIf { it.isNotEmpty() }
+        }
+        return OivConflictPolicy.History(entry.id, entry.title(), entry.targets().map(::key).toSet(),
+            keys("resolvedActionKeys"), keys("actionKeys"))
+    }
+
+    private fun inspectLocked(pack: OivPackage, resolved: Map<String, Uri>, prior: List<Record>,
+                              onProgress: (String) -> Unit): OivConflictPolicy.Inspection {
+        val scanEngine = OivInstaller(resolver, legacyHome)
+        val scanner = OivTargetScanner(scanEngine, cacheDir)
+        val targets = pack.actions.withIndex().groupBy { documentKey(resolved.getValue(it.value.archives.first())) }
+            .flatMap { (archive, items) ->
+                val path = items.first().value.archives.first()
+                val uri = resolved.getValue(path)
+                onProgress("Checking targets: $path")
+                val pfd = resolver.openFileDescriptor(uri, "r") ?: error("Cannot read archive: $path")
+                pfd.use { scanner.scan(it, Os.fstat(it.fileDescriptor).st_size, archive, items) }
+            }.sortedBy { it.index }
+        require(targets.size == pack.actions.size) { "Incomplete target inspection" }
+        return OivConflictPolicy.inspect(targets, prior.map(::history))
+    }
+
+    /** Explicit, read-only inspection. No original writes and no backup transaction. */
+    fun inspect(packageFile: File, tree: Uri, onProgress: (String) -> Unit): OivConflictPolicy.Inspection =
+        synchronized(lock) {
+            val prior = records()
+            require(prior.all { it.active }) { "Recover the pending backup first" }
+            checkRoot(tree, prior)
+            val pack = OivPackage.read(packageFile)
+            require(pack.actions.isNotEmpty() && pack.unsupported.isEmpty()) { "Package contains unsupported operations" }
+            val resolved = OivInstaller(resolver, legacyHome).resolveArchiveUris(pack, tree)
+            inspectLocked(pack, resolved, prior, onProgress)
+        }
 
     private fun nextDirectory(): File {
         if (!root.exists()) {
@@ -148,7 +185,7 @@ internal class OivStackInstaller(
     }
 
     fun install(packageFile: File, tree: Uri, fast: Boolean, modifiedOnly: Boolean,
-                onProgress: (String) -> Unit): InstallResult = synchronized(lock) {
+                approved: OivConflictPolicy.Inspection, onProgress: (String) -> Unit): InstallResult = synchronized(lock) {
         val prior = records()
         require(prior.all { it.active }) { "Recover the last pending/legacy backup before installing another OIV" }
         checkRoot(tree, prior)
@@ -156,6 +193,10 @@ internal class OivStackInstaller(
         require(pack.actions.isNotEmpty() && pack.unsupported.isEmpty()) { "Package contains unsupported operations" }
         val resolverEngine = OivInstaller(resolver, legacyHome)
         val resolved = resolverEngine.resolveArchiveUris(pack, tree)
+        require(!approved.blocked && approved.stackIds == prior.map { it.id }) { "Check targets again before installing" }
+        // Re-read target metadata under the stack lock before any journal or game write.
+        val fresh = inspectLocked(pack, resolved, prior, onProgress)
+        require(fresh == approved && !fresh.blocked) { "Targets changed; check again and reconfirm" }
         val incoming = resolved.values.map(::documentKey).toSet()
         val layers = prior.map { r -> OivStackPolicy.Layer(r.id, r.targets().map(::key).toSet()) }
         val owners = OivStackPolicy.latestOwners(layers)
@@ -167,11 +208,8 @@ internal class OivStackInstaller(
             owner.engine.verifyInstalledTarget(owner.targets().single { key(it) == archive })
         }
         val actionKeys = pack.actions.map { actionKey(it, resolved.getValue(it.archives.first())) }.toSet()
-        val priorActions = prior.flatMap { record ->
-            val arr = record.meta?.optJSONArray("actionKeys")
-            if (arr == null) emptyList() else (0 until arr.length()).map { arr.getString(it) }
-        }.toSet()
-        val conflicts = actionKeys.intersect(priorActions).size
+        val conflicts = fresh.conflictCount
+        val exactKeys = fresh.rows.map { requireNotNull(it.target.exactKey) }.toSet()
         if (overlap.isNotEmpty()) onProgress("Shared RPF: ${overlap.size}; latest mod takes precedence (LIFO restore)")
         val allowModified = OivStackPolicy.allowFileOnlyRestore(overlap)
         val forcedFull = modifiedOnly && !fast && !allowModified
@@ -180,6 +218,7 @@ internal class OivStackInstaller(
         val meta = JSONObject().put("title", pack.title).put("state", "installing")
             .put("root", tree.toString()).put("actionCount", pack.actions.size)
             .put("actionKeys", JSONArray(actionKeys.toList()))
+            .put("resolvedActionKeys", JSONArray(exactKeys.toList()))
         writeMeta(dir, meta)
         val engine = OivInstaller(resolver, File(dir, "backup"))
         try {
