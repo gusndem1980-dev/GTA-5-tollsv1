@@ -39,6 +39,15 @@ Branch: `development/3d-studio`, based on released v1.1.0. Version/signing remai
 - Model camera, inspection and color/livery/outfit selection reset upon reopening, avoiding model retention or stale geometry/texture indices. This is a full refresh, not a live incremental GPU texture update.
 - Device gate: save changed texture with auto-rebuild off (preview reflects staged bytes while RPF untouched until manual save); repeat with auto-rebuild accepted at top level and nested RPF; close without save and verify original/last saved texture; export separately and verify discard confirmation; test YDR external companion, multiple aliases, and missing companion. Verify YTD Editor standalone, normal RPF editing and OIV are unchanged. Unit tests verify path identity, fresh entry resolution, alias eligibility, pending-path checks and exact filter matching.
 
+## M5.1 — embedded texture inventory (read-only)
+
+- M4 device gate: maintainer reports all tests passed, all features as expected, no deficiencies found.
+- Info → View embedded textures lists texture dictionary metadata for YFT primary drawable, YDR root drawable and all parsed YDD drawables, from loose files and open RPF entries. Counts exclude external YTDs and shader placeholders. Duplicate references to the same texture object/dictionary are counted once; distinct objects with the same name are retained.
+- Metadata is collected from already inflated resource segments, with bounded pointer/array/name reads and no texture pixel copies, extra decompression, or changes to texture rendering. Invalid pointers/limits produce an incomplete indicator. Unknown formats or unsupported payload layouts remain visible with status; a valid graphics byte range is not a verified decode or permission to replace.
+- YFT additional fragment/child drawables and nonstandard layout are not covered. Preview/export/replace are not part of M5.1. No writes or changes to M4 linked YTD, OIV or RPF engine.
+- Maintainer sample (read-only offline inspection): DLC contains two nested archives, 261 YFTs, one YTD, and 12 primary-drawable embedded texture dictionaries in tuning YFT files; these are useful device cases. No sample assets committed.
+- Device gate: Info → View embedded textures for a known tuning livery YFT, a vehicle YFT with only external YTD, a YDR and a YDD with embedded textures if available, and loose/model-in-nested-RPF cases. Verify name, dimensions, format, mips, count and zero-state; normal preview and M4 workflow unchanged.
+
 ## Test gates
 - CI: JVM tests include input selection, extension/version validation, bounded reads, declared size checks, and a synthetic triangle YDR parse (including invalid index and wrong type). Instrumentation APK compilation is not runtime testing.
 - Device: open a known-good YFT and YDD from an RPF; verify previous behavior. Open a YDR embedded-texture prop and a YDR + named YTD from RPF. Open loose YDR alone and loose YFT/YDD with YTD using the picker. Check rotation/zoom, close and switch models repeatedly. Confirm no file length/hash changes in preview. Invalid/multiple model selection should fail without changing active archive state.
@@ -48,6 +57,6 @@ Branch: `development/3d-studio`, based on released v1.1.0. Version/signing remai
 1. M1 — model inputs/YDR (user reports all device tests normal).
 2. M2 — bounded shared YTD fallback, preview upload buffer reuse and model information (CI passed; user approved continuation, with large YFT load stutter noted).
 3. M3 — part selection, wireframe, camera/background (user reports all features working normally).
-4. M4 — safe integration with existing YTD editor and preview refresh (implementation; device gate pending).
-5. M5 — verified embedded YDR texture editing, if feasible.
+4. M4 — safe integration with existing YTD editor and preview refresh (device tests passed).
+5. M5 — embedded texture editing in stages: M5.1 inventory for YFT/YDR/YDD; M5.2 preview/export; M5.3 same-layout YFT replace; M5.4 YDR/YDD replace; M5.5 nested RPF save/backup/restore; M5.6 resolution changes only if safely supported.
 6. M6 — preview customization and final regression, version bump and release after approval.

@@ -53,6 +53,7 @@ class ModelPreviewInputTest {
         assertEquals(102L, model.previewGeometryBytes)
         assertEquals(0L, model.previewTextureBytes)
         assertEquals(0, model.sharedYtdScanned)
+        assertEquals(EmbeddedTextureScan(), model.embeddedTextures)
         assertEquals(1, model.visibleParts)
         assertArrayEquals(shortArrayOf(0, 1, 2), model.geometries.single().indices)
         assertFalse(model.geometries.single().paint)

@@ -109,7 +109,8 @@ internal class VehicleModel(
     val visibleParts: Int = 0,
     val ytdTextureCount: Int = 0,
     val sharedYtdScanned: Int = 0,
-    val sharedYtdMatched: Int = 0
+    val sharedYtdMatched: Int = 0,
+    val embeddedTextures: EmbeddedTextureScan = EmbeddedTextureScan()
 ) {
     // Includes generated geometry and loaded outfit variants, not just visible parts.
     val previewVertexCount: Long get() = geometries.sumOf { it.vertices.size.toLong() / 8 }
@@ -206,6 +207,8 @@ internal object YftModel {
             } catch (_: Throwable) { "kendaraan" }
         }
         val drawable = drawables.first()
+        // Metadata only; do not change legacy renderer or decode priority.
+        val embeddedTextureScan = EmbeddedTextureInspector.scan(parts, drawables)
 
         // Shader tiap drawable + daftar tekstur tertanam.
         // Nama tekstur yang dirujuk shader dikumpulkan dulu,
@@ -1382,7 +1385,8 @@ internal object YftModel {
             } else geometries.size,
             ytdTextureCount = ytdTexTotal,
             sharedYtdScanned = sharedScanned,
-            sharedYtdMatched = sharedMatched
+            sharedYtdMatched = sharedMatched,
+            embeddedTextures = embeddedTextureScan
         )
     }
 

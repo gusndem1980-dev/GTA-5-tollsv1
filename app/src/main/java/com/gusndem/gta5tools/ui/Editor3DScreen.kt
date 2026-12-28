@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.gusndem.gta5tools.rpfeditor.EmbeddedPayloadStatus
 import com.gusndem.gta5tools.rpfeditor.ModelGlView
 import com.gusndem.gta5tools.rpfeditor.ModelFileKind
 import com.gusndem.gta5tools.rpfeditor.ModelInspection
@@ -255,6 +256,7 @@ internal fun ModelViewerOverlay(
     val archiveEntry = state.entry
     val previewOnly = archiveEntry == null || state.fileKind == ModelFileKind.YDR
     var showInfo by remember(state.model) { mutableStateOf(false) }
+    var showEmbedded by remember(state.model) { mutableStateOf(false) }
     var showParts by remember(state.model) { mutableStateOf(false) }
     var showView by remember(state.model) { mutableStateOf(false) }
     var showYtdChoices by remember(state.model) { mutableStateOf(false) }
@@ -270,7 +272,9 @@ internal fun ModelViewerOverlay(
 
     BackHandler(onBack = onClose)
 
-    if (showInfo) ModelInfoDialog(state, en) { showInfo = false }
+    if (showInfo) ModelInfoDialog(state, en, onEmbedded = { showInfo = false; showEmbedded = true },
+        onClose = { showInfo = false })
+    if (showEmbedded) EmbeddedTexturesDialog(state, en) { showEmbedded = false; showInfo = true }
     if (showParts) ModelPartsDialog(state, en, inspection.selectedPart, onSelect = {
         applyInspection(inspection.copy(selectedPart = it, isolate = inspection.isolate && it != null))
         showParts = false
@@ -466,7 +470,7 @@ internal fun ModelViewerOverlay(
 }
 
 @Composable
-private fun ModelInfoDialog(state: ModelViewerState, en: Boolean, onClose: () -> Unit) {
+private fun ModelInfoDialog(state: ModelViewerState, en: Boolean, onEmbedded: () -> Unit, onClose: () -> Unit) {
     val m = state.model
     fun mib(bytes: Long) = String.format(java.util.Locale.US, "%.2f MiB", bytes / (1024.0 * 1024.0))
     AlertDialog(
@@ -485,6 +489,14 @@ private fun ModelInfoDialog(state: ModelViewerState, en: Boolean, onClose: () ->
                 Text(tr(en, "Segitiga preview", "Preview triangles") + ": ${m.previewTriangleCount}")
                 Text(tr(en, "Tekstur YTD terdeteksi", "Detected YTD textures") + ": ${m.ytdTextureCount}")
                 Text(tr(en, "Tekstur hasil decode", "Decoded textures") + ": ${m.textures.size}")
+                Text(tr(en, "Tekstur tertanam terdeteksi", "Detected embedded textures") +
+                    ": ${m.embeddedTextures.textures.size}", modifier = Modifier.testTag("embedded_texture_count"))
+                if (m.embeddedTextures.incomplete) Text(tr(en, "Pemeriksaan tekstur tertanam tidak lengkap.",
+                    "Embedded texture inspection incomplete."), color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onEmbedded, modifier = Modifier.testTag("embedded_textures_button")) {
+                    Text(tr(en, "Lihat tekstur tertanam", "View embedded textures"))
+                }
                 if (state.fileKind == ModelFileKind.YDR && state.entry != null) {
                     Text(tr(en, "YTD tambahan diperiksa", "Additional YTDs checked") + ": ${m.sharedYtdScanned}")
                     Text(tr(en, "YTD tambahan cocok", "Matching additional YTDs") + ": ${m.sharedYtdMatched}")
@@ -506,6 +518,51 @@ private fun ModelInfoDialog(state: ModelViewerState, en: Boolean, onClose: () ->
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("OK") } }
+    )
+}
+
+@Composable
+private fun EmbeddedTexturesDialog(state: ModelViewerState, en: Boolean, onClose: () -> Unit) {
+    val scan = state.model.embeddedTextures
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(tr(en, "Tekstur tertanam", "Embedded textures")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(tr(en, "Hanya informasi — tidak mengubah model.", "Information only — no model writes."),
+                    style = MaterialTheme.typography.bodySmall)
+                if (state.fileKind == ModelFileKind.YFT) Text(
+                    tr(en, "Drawable utama saja; fragment tambahan belum diperiksa.",
+                        "Primary drawable only; additional fragments not inspected."),
+                    style = MaterialTheme.typography.bodySmall)
+                if (scan.incomplete) Text(tr(en, "Sebagian dictionary tidak dapat diperiksa.",
+                    "Some dictionaries could not be inspected."), color = MaterialTheme.colorScheme.error)
+                if (scan.textures.isEmpty()) Text(tr(en, "Tidak ada tekstur tertanam terdeteksi.",
+                    "No embedded textures detected."))
+                else LazyColumn(Modifier.heightIn(max = 350.dp).testTag("embedded_textures_list")) {
+                    items(scan.textures) { t ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(t.name, fontWeight = FontWeight.Medium, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
+                            Text("${t.width} × ${t.height} · ${t.formatLabel} · ${t.levels} mip",
+                                style = MaterialTheme.typography.bodySmall)
+                            Text(when (t.status) {
+                                EmbeddedPayloadStatus.IN_RANGE -> tr(en, "Rentang data valid", "Data range valid") +
+                                    " · ${t.payloadBytes} B"
+                                EmbeddedPayloadStatus.UNKNOWN_FORMAT -> tr(en, "Format belum dikenal", "Unknown format")
+                                EmbeddedPayloadStatus.INVALID_PAYLOAD -> tr(en, "Layout atau rentang data tidak didukung",
+                                    "Unsupported layout or data range")
+                            }, style = MaterialTheme.typography.labelSmall,
+                                color = if (t.status == EmbeddedPayloadStatus.IN_RANGE)
+                                    MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text(tr(en, "Kembali", "Back")) } }
     )
 }
 
