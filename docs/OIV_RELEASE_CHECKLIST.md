@@ -1,8 +1,15 @@
 # OIV Installer — RC1 validation checklist
 
-Status: release candidate on `development/oiv-installer`. Not published or merged.
-Version and application signing remain unchanged for upgrade testing. Proposed
-public version: 1.1.0 after approval. RPF compaction is deferred.
+Status: RC1 accepted for v1.1.0 by the maintainer on 2026-12-28.
+Version 1.1.0 (versionCode 2) is prepared for signed publication after final CI.
+Application ID and signing configuration remain unchanged. RPF compaction is deferred.
+
+Final RC1 device report: all requested final manual checks passed; no bugs found.
+This report covers the Install/Manager UI and guide, install/restore/export,
+oldest-permanent/newer-restore sequence, persisted game root/history, and existing
+RPF/YTD/audio-tool regression. Individual edge-case test executions and binary
+hash comparisons were not separately reported. Android instrumentation tests
+were compiled in CI, not executed on an emulator/device by CI.
 
 ## Changes in RC1
 
@@ -42,8 +49,7 @@ Use disposable game data and keep complete originals. Do not test intentional
 archive corruption, interrupted physical writes or revocation of an active
 root on the only working game copy.
 
-- [ ] CI unit tests, instrumentation APK compilation, debug and signed release
-  builds succeed. Verify APK signing identity and no new broad permissions.
+- [x] RC1 CI unit tests, instrumentation APK compilation, debug and signed release builds passed ([run 52215886648](https://github.com/gusndem1980-dev/GTA-5-tollsv1/actions/runs/52215886648)). Signing config and permissions unchanged. Final v1.1.0 CI must pass before publishing.
 - [ ] Device upgrade from preceding signed development build without
   uninstalling. Existing root, backups/history readable. Install tab,
   Mod Manager tab, long preview expansion, guide, scrolling, dark/light
@@ -71,9 +77,8 @@ root on the only working game copy.
   (`bash gradlew connectedDebugAndroidTest` with an authorized test device)
   to verify recovery, unknown archive refusal and exact synthetic bytes.
   Do not claim tested if only assembled. Document any unavailable test.
-- [ ] User confirms release-ready and approves version bump, merge and
-  tagged public release; update release notes with supported OIV scope,
-  limitations and tested evidence. Never publish before approval.
+- [x] Maintainer approved release readiness, version bump, merge and tagged public release after final manual checks. Release notes: [v1.1.0](releases/v1.1.0.md).
+- [ ] Verify final v1.1.0 signed build, SHA-256 checksum, tag and public release assets.
 
 ## Residual limits
 

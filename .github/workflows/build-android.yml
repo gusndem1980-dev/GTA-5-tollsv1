@@ -141,25 +141,77 @@ jobs:
           path: release-output/*
           if-no-files-found: ignore
 
+
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.outputs.version == '1.1.0')
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      BUILD_VERSION: ${{ needs.build.outputs.version }}
+      PREVIOUS_SHA: ${{ github.event.before }}
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # One-time, explicitly approved v1.1.0 publication on the main branch.
+      # Subsequent main pushes at the same version do not publish or replace assets.
+      # Normal future tagged releases continue to work as before.
+      - name: Check release intent
+        id: intent
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "eligible=true" >> "$GITHUB_OUTPUT"
+          else
+            OLD_VERSION=$(git show "$PREVIOUS_SHA:app/build.gradle.kts" | sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p')
+            if [[ "$OLD_VERSION" == "1.0.0" && "$BUILD_VERSION" == "1.1.0" && -f docs/releases/v1.1.0.md ]]; then
+              echo "eligible=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::No approved v1.0.0 to v1.1.0 transition; skipping automatic publication."
+              echo "eligible=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - uses: actions/download-artifact@v4
+        if: steps.intent.outputs.eligible == 'true'
         with:
           name: GTA5Tools-v${{ needs.build.outputs.version }}-release
           path: release-output
+
       - name: Verify checksum and publish
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: steps.intent.outputs.eligible == 'true'
         run: |
+          set -euo pipefail
+          TAG="v$BUILD_VERSION"
+          APK="GTA5Tools-$TAG.apk"
+          SUM="$APK.sha256"
+          NOTES="$GITHUB_WORKSPACE/docs/releases/$TAG.md"
           cd release-output
-          sha256sum -c GTA5Tools-v${{ needs.build.outputs.version }}.apk.sha256
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" GTA5Tools-v${{ needs.build.outputs.version }}.apk GTA5Tools-v${{ needs.build.outputs.version }}.apk.sha256 --repo "$GITHUB_REPOSITORY"
+          sha256sum -c "$SUM"
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            [[ "$GITHUB_REF_NAME" == "$TAG" ]]
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$APK" "$SUM" --repo "$GITHUB_REPOSITORY"
+            elif [[ -f "$NOTES" ]]; then
+              gh release create "$TAG" "$APK" "$SUM" --repo "$GITHUB_REPOSITORY" --verify-tag --title "GTA 5 Tools $TAG" --notes-file "$NOTES"
+            else
+              gh release create "$TAG" "$APK" "$SUM" --repo "$GITHUB_REPOSITORY" --verify-tag --title "GTA 5 Tools $TAG" --generate-notes
+            fi
           else
-            gh release create "$GITHUB_REF_NAME" GTA5Tools-v${{ needs.build.outputs.version }}.apk GTA5Tools-v${{ needs.build.outputs.version }}.apk.sha256 --repo "$GITHUB_REPOSITORY" --verify-tag --title "GTA 5 Tools $GITHUB_REF_NAME" --notes "Initial stable release. RPF7 editor with nested archive support, YTD texture editor and PC-to-Android conversion, Radio Studio, backup and verified saving, bilingual UI, optimized signed APK. Back up game files before editing."
+            # Never overwrite an existing tag or release on the main-push path.
+            [[ "$GITHUB_REF" == "refs/heads/main" && "$TAG" == "v1.1.0" && -f "$NOTES" ]]
+            REMOTE_TAG=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+            if [[ -n "$REMOTE_TAG" ]] || gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::error::Release/tag already exists. Inspect it before retrying; refusing to overwrite."
+              exit 1
+            fi
+            # Upload verified assets to a draft first, then publish the release
+            # and tag at exactly the built commit. No external signing secrets are exposed.
+            gh release create "$TAG" "$APK" "$SUM" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "GTA 5 Tools $TAG" --notes-file "$NOTES"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,tagName,assets
           fi
