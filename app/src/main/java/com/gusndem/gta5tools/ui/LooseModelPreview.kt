@@ -30,6 +30,7 @@ internal fun RpfEditorController.openLooseModel(uris: List<Uri>) {
             val model = YftModel.parse(modelBytes, dictionaries, fileKind = selection.kind, boundedPreview = true)
             onUi {
                 progress = null
+                modelInputUris = chosen.toSet()
                 modelViewer = ModelViewerState(
                     entry = null, pairEntry = null, fileKind = selection.kind,
                     title = names[selection.modelIndex],

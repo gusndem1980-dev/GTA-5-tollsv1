@@ -1269,6 +1269,7 @@ internal fun RpfEditorController.openModelViewer(entry: Rpf7Entry) {
                 fileKind = kind, sharedTextures = sharedResolver)
             onUi {
                 progress = null
+                modelInputUris = setOfNotNull(topUri)
                 modelViewer = ModelViewerState(
                     entry = entry,
                     pairEntry = pairEntry,

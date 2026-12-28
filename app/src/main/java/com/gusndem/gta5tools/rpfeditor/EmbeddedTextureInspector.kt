@@ -4,24 +4,47 @@ package com.gusndem.gta5tools.rpfeditor
 internal data class EmbeddedTextureInfo(
     val name: String, val width: Int, val height: Int, val depth: Int,
     val levels: Int, val formatLabel: String, val formatCode: Int,
-    val status: EmbeddedPayloadStatus, val payloadBytes: Long?
+    val status: EmbeddedPayloadStatus, val payloadBytes: Long?,
+    val graphicsOffset: Int? = null
 )
 
 internal enum class EmbeddedPayloadStatus { IN_RANGE, UNKNOWN_FORMAT, INVALID_PAYLOAD }
 
 internal data class EmbeddedTextureScan(
     val textures: List<EmbeddedTextureInfo> = emptyList(),
-    val incomplete: Boolean = false
+    val incomplete: Boolean = false,
+    private val graphicsBacking: ByteArray? = null
+) {
+    /** Only the exact checked range of the chosen embedded object; never an external YTD. */
+    fun payload(index: Int): EmbeddedTextureData? {
+        val backing = graphicsBacking ?: return null
+        val info = textures.getOrNull(index) ?: return null
+        if (info.status != EmbeddedPayloadStatus.IN_RANGE) return null
+        val offset = info.graphicsOffset ?: return null
+        val length = info.payloadBytes ?: return null
+        val format = TexFormat.fromCode(info.formatCode) ?: return null
+        if (offset < 0 || length <= 0 || length > backing.size.toLong() - offset ||
+            info.levels !in 1..TexFormat.fullMipCount(info.width, info.height)) return null
+        if (length != format.chainSize(info.width, info.height, info.levels)) return null
+        return EmbeddedTextureData(info, format, Rsc7.Slice(backing, offset, length.toInt()))
+    }
+}
+
+internal data class EmbeddedTextureData(
+    val info: EmbeddedTextureInfo, val format: TexFormat, val bytes: Rsc7.Slice
 )
 
 /** Inspect only texture dictionary entries, never shader-name placeholders or external YTDs.
- *  Reuses the already-inflated system/graphics segments; retains metadata only. */
+ *  Reuses the already-inflated segments; optional bounded graphics backing for the viewer. */
 internal object EmbeddedTextureInspector {
     private const val MAX_DICTIONARY_ENTRIES = 512
     private const val MAX_VISITED_ENTRIES = 2048
     private const val MAX_NAME_BYTES = 512
 
-    fun scan(parts: Rsc7.Parts, drawableOffsets: List<Int>): EmbeddedTextureScan {
+    const val MAX_RETAINED_GRAPHICS = 64 * 1024 * 1024
+
+    fun scan(parts: Rsc7.Parts, drawableOffsets: List<Int>,
+             retainPayloads: Boolean = false): EmbeddedTextureScan {
         val sys = parts.system
         val r = BinReader(sys)
         val found = mutableListOf<EmbeddedTextureInfo>()
@@ -29,6 +52,11 @@ internal object EmbeddedTextureInspector {
         val textures = mutableSetOf<Int>()
         var incomplete = false
         var visited = 0
+        fun finish(partial: Boolean): EmbeddedTextureScan {
+            val backing = parts.graphics.takeIf { retainPayloads &&
+                it.size <= MAX_RETAINED_GRAPHICS && found.any { info -> info.status == EmbeddedPayloadStatus.IN_RANGE } }
+            return EmbeddedTextureScan(found.toList(), partial, backing)
+        }
 
         fun inSystem(off: Int, length: Int): Boolean =
             off >= 0 && length >= 0 && off <= sys.size - length
@@ -67,7 +95,7 @@ internal object EmbeddedTextureInspector {
             val arr = offset(r.u64(dict + 0x30), count * 8)
             if (arr == null) { incomplete = true; continue }
             for (i in 0 until count) {
-                if (++visited > MAX_VISITED_ENTRIES) return EmbeddedTextureScan(found.toList(), true)
+                if (++visited > MAX_VISITED_ENTRIES) return finish(true)
                 val tp = r.u64(arr + i * 8)
                 val t = offset(tp, 0x78)
                 if (t == null) { incomplete = true; continue }
@@ -98,9 +126,10 @@ internal object EmbeddedTextureInspector {
                 }
                 found.add(EmbeddedTextureInfo(label, w, h, depth, levels,
                     format?.label ?: "0x" + Integer.toHexString(code).uppercase(java.util.Locale.ROOT),
-                    code, status, expected.takeIf { status == EmbeddedPayloadStatus.IN_RANGE }))
+                    code, status, expected.takeIf { status == EmbeddedPayloadStatus.IN_RANGE },
+                    gfxOff.toInt().takeIf { status == EmbeddedPayloadStatus.IN_RANGE }))
             }
         }
-        return EmbeddedTextureScan(found.toList(), incomplete)
+        return finish(incomplete)
     }
 }

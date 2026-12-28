@@ -37,6 +37,24 @@ class EmbeddedTextureInspectorTest {
         assertArrayEquals(gfxBefore, p.graphics)
     }
 
+    @Test fun retainsOnlyExactPayloadWhenRequested() {
+        val p = fixture()
+        dictionary(p)
+        p.graphics[32] = 42
+        val metadata = EmbeddedTextureInspector.scan(p, listOf(0))
+        assertNull(metadata.payload(0))
+        val scan = EmbeddedTextureInspector.scan(p, listOf(0), retainPayloads = true)
+        val payload = scan.payload(0)!!
+        assertSame(p.graphics, payload.bytes.bytes)
+        assertEquals(32, payload.bytes.offset)
+        assertEquals(80, payload.bytes.size)
+        assertEquals(42, payload.bytes.bytes[payload.bytes.offset].toInt())
+        assertNull(scan.payload(-1))
+        assertNull(scan.payload(1))
+        BinWriter(p.system).u64(0x270, Rsc7.GRAPHICS_BASE + 500)
+        assertNull(EmbeddedTextureInspector.scan(p, listOf(0), retainPayloads = true).payload(0))
+    }
+
     @Test fun multipleDrawablesSharingDictionaryCountTextureOnlyOnce() {
         val p = fixture()
         dictionary(p)

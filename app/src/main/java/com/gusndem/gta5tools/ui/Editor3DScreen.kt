@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -274,7 +275,7 @@ internal fun ModelViewerOverlay(
 
     if (showInfo) ModelInfoDialog(state, en, onEmbedded = { showInfo = false; showEmbedded = true },
         onClose = { showInfo = false })
-    if (showEmbedded) EmbeddedTexturesDialog(state, en) { showEmbedded = false; showInfo = true }
+    if (showEmbedded) EmbeddedTexturesDialog(state, controller, en) { showEmbedded = false; showInfo = true }
     if (showParts) ModelPartsDialog(state, en, inspection.selectedPart, onSelect = {
         applyInspection(inspection.copy(selectedPart = it, isolate = inspection.isolate && it != null))
         showParts = false
@@ -522,14 +523,21 @@ private fun ModelInfoDialog(state: ModelViewerState, en: Boolean, onEmbedded: ()
 }
 
 @Composable
-private fun EmbeddedTexturesDialog(state: ModelViewerState, en: Boolean, onClose: () -> Unit) {
+private fun EmbeddedTexturesDialog(state: ModelViewerState, controller: RpfEditorController, en: Boolean, onClose: () -> Unit) {
     val scan = state.model.embeddedTextures
+    var selectedIndex by remember(scan) { mutableStateOf<Int?>(null) }
+    val selected = selectedIndex?.let { scan.payload(it) }
+    if (selected != null) {
+        EmbeddedTexturePreviewDialog(state, selected, controller, en) { selectedIndex = null }
+        return
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(tr(en, "Tekstur tertanam", "Embedded textures")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(tr(en, "Hanya informasi — tidak mengubah model.", "Information only — no model writes."),
+                Text(tr(en, "Pilih tekstur untuk preview atau ekspor. Tidak mengubah model.",
+                    "Select a texture to preview or export. No model writes."),
                     style = MaterialTheme.typography.bodySmall)
                 if (state.fileKind == ModelFileKind.YFT) Text(
                     tr(en, "Drawable utama saja; fragment tambahan belum diperiksa.",
@@ -540,8 +548,11 @@ private fun EmbeddedTexturesDialog(state: ModelViewerState, en: Boolean, onClose
                 if (scan.textures.isEmpty()) Text(tr(en, "Tidak ada tekstur tertanam terdeteksi.",
                     "No embedded textures detected."))
                 else LazyColumn(Modifier.heightIn(max = 350.dp).testTag("embedded_textures_list")) {
-                    items(scan.textures) { t ->
-                        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    itemsIndexed(scan.textures) { index, t ->
+                        val available = scan.payload(index) != null
+                        Column(Modifier.fillMaxWidth()
+                            .clickable(enabled = available) { selectedIndex = index }
+                            .padding(vertical = 8.dp).testTag("embedded_texture_row_$index"),
                             verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(t.name, fontWeight = FontWeight.Medium, maxLines = 2,
                                 overflow = TextOverflow.Ellipsis)
@@ -556,6 +567,12 @@ private fun EmbeddedTexturesDialog(state: ModelViewerState, en: Boolean, onClose
                             }, style = MaterialTheme.typography.labelSmall,
                                 color = if (t.status == EmbeddedPayloadStatus.IN_RANGE)
                                     MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                            if (available) Text(tr(en, "Preview / Ekspor", "Preview / Export"),
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            else if (t.status == EmbeddedPayloadStatus.IN_RANGE) Text(
+                                tr(en, "Data tidak tersedia untuk preview (batas memori/layout).",
+                                    "Payload unavailable for preview (memory/layout limit)."),
+                                style = MaterialTheme.typography.bodySmall)
                         }
                         HorizontalDivider()
                     }

@@ -207,8 +207,9 @@ internal object YftModel {
             } catch (_: Throwable) { "kendaraan" }
         }
         val drawable = drawables.first()
-        // Metadata only; do not change legacy renderer or decode priority.
-        val embeddedTextureScan = EmbeddedTextureInspector.scan(parts, drawables)
+        // Keep at most one bounded graphics backing for exact embedded preview/export.
+        // The legacy renderer and its texture selection remain unchanged.
+        val embeddedTextureScan = EmbeddedTextureInspector.scan(parts, drawables, retainPayloads = true)
 
         // Shader tiap drawable + daftar tekstur tertanam.
         // Nama tekstur yang dirujuk shader dikumpulkan dulu,

@@ -1476,9 +1476,24 @@ internal class DdsTexture(
 
 internal object Dds {
     fun write(tex: YtdTexture): ByteArray {
+        val header = header(tex)
+        val out = header.copyOf(header.size + tex.dataSize)
+        val slice = tex.dataSlice()
+        slice.bytes.copyInto(out, header.size, slice.offset, slice.offset + slice.size)
+        return out
+    }
+
+    /** Stream the DDS header and existing mip chain without a full extra payload allocation. */
+    fun writeTo(tex: YtdTexture, dst: OutputStream) {
+        dst.write(header(tex))
+        val slice = tex.dataSlice()
+        dst.write(slice.bytes, slice.offset, slice.size)
+    }
+
+    private fun header(tex: YtdTexture): ByteArray {
         val dx10 = tex.format == TexFormat.BC7
         val headerSize = if (dx10) 148 else 128
-        val out = ByteArray(headerSize + tex.dataSize)
+        val out = ByteArray(headerSize)
         val w = BinWriter(out)
         out[0] = 'D'.code.toByte(); out[1] = 'D'.code.toByte()
         out[2] = 'S'.code.toByte(); out[3] = ' '.code.toByte()
@@ -1546,10 +1561,6 @@ internal object Dds {
         var caps = 0x1000 // TEXTURE
         if (tex.levels > 1) caps = caps or 0x400000 or 0x8 // MIPMAP|COMPLEX
         w.u32(108, caps)
-        val slice = tex.dataSlice()
-        slice.bytes.copyInto(
-            out, headerSize, slice.offset, slice.offset + slice.size
-        )
         return out
     }
 
