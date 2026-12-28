@@ -20,21 +20,25 @@ import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 
-private data class PendingYftReplacement(val dds: Uri, val bytes: ByteArray)
+private data class PendingModelReplacement(val dds: Uri, val bytes: ByteArray)
 
 @Composable
-internal fun EmbeddedYftReplaceAction(
+internal fun EmbeddedModelReplaceAction(
     state: ModelViewerState, textureIndex: Int, controller: RpfEditorController, en: Boolean,
     enabled: Boolean, onBusy: (Boolean) -> Unit, onMessage: (String?) -> Unit
 ) {
-    val patch = remember(state.model, textureIndex) { state.model.embeddedTextures.yftPatch(textureIndex) }
+    val kind = state.fileKind
+    val extension = kind.name.lowercase(java.util.Locale.ROOT)
+    val patch = remember(state.model, textureIndex, kind) {
+        state.model.embeddedTextures.modelPatch(textureIndex, kind)
+    }
     if (patch == null) {
-        Text(tr(en, "Replace DDS belum tersedia untuk layout ini.",
-            "DDS replacement is not available for this layout."), style = MaterialTheme.typography.bodySmall)
+        Text(tr(en, "Replace hanya tersedia untuk layout DXT 2D yang lolos validasi.",
+            "Replacement is available only for a validated 2D DXT layout."), style = MaterialTheme.typography.bodySmall)
         return
     }
 
-    var pending by remember(state.model, textureIndex) { mutableStateOf<PendingYftReplacement?>(null) }
+    var pending by remember(state.model, textureIndex) { mutableStateOf<PendingModelReplacement?>(null) }
     val active = remember(state.model, textureIndex) { booleanArrayOf(true) }
     DisposableEffect(state.model, textureIndex) {
         active[0] = true
@@ -56,13 +60,13 @@ internal fun EmbeddedYftReplaceAction(
             finish(null)
         } else if (!active[0] || controller.modelViewer?.model !== state.model ||
             dest == selected.dds || dest in controller.modelInputUris || dest == controller.selectedUri) {
-            finish(tr(en, "Tujuan harus file YFT baru.", "Destination must be a new YFT file."))
+            finish(tr(en, "Tujuan harus file ${kind.name} baru.", "Destination must be a new ${kind.name} file."))
         } else {
             controller.worker.execute {
                 var temp: File? = null
                 val result = try {
                     // No source write. Verify the generated resource before opening the SAF destination.
-                    val generated = File.createTempFile("embedded_copy_", ".yft", controller.cacheDir)
+                    val generated = File.createTempFile("embedded_copy_", ".$extension", controller.cacheDir)
                     temp = generated
                     generated.outputStream().buffered(64 * 1024).use { patch.write(selected.bytes, it) }
                     generated.inputStream().buffered(64 * 1024).use { patch.verify(selected.bytes, it) }
@@ -73,11 +77,11 @@ internal fun EmbeddedYftReplaceAction(
                     val actual = controller.contentResolver.openInputStream(dest)?.use { digest(it) }
                         ?: error("Cannot verify destination.")
                     require(expected.contentEquals(actual)) { "Destination checksum mismatch." }
-                    tr(en, "YFT baru tersimpan dan terverifikasi.", "New YFT saved and verified.")
+                    tr(en, "${kind.name} baru tersimpan dan terverifikasi.", "New ${kind.name} saved and verified.")
                 } catch (e: Exception) {
-                    AppHelpers.describeError(tr(en, "Simpan YFT gagal", "Save YFT failed"), e)
+                    AppHelpers.describeError(tr(en, "Simpan ${kind.name} gagal", "Save ${kind.name} failed"), e)
                 } catch (_: OutOfMemoryError) {
-                    tr(en, "Memori tidak cukup. Simpan YFT gagal.", "Not enough memory. Save YFT failed.")
+                    tr(en, "Memori tidak cukup. Simpan ${kind.name} gagal.", "Not enough memory. Save ${kind.name} failed.")
                 } finally {
                     temp?.delete()
                 }
@@ -98,12 +102,12 @@ internal fun EmbeddedYftReplaceAction(
                         if (!active[0] || controller.modelViewer?.model !== state.model) {
                             finish(null)
                         } else {
-                            pending = PendingYftReplacement(uri, bytes)
+                            pending = PendingModelReplacement(uri, bytes)
                             val base = state.title.substringBeforeLast('.')
                                 .replace(Regex("[^A-Za-z0-9_.+-]"), "_").trim('.').take(90)
                                 .ifEmpty { "model" }
                             try {
-                                savePicker.launch("${base}_edited.yft")
+                                savePicker.launch("${base}_edited.$extension")
                             } catch (e: Exception) {
                                 pending = null
                                 finish(AppHelpers.describeError(tr(en, "Gagal membuka pemilih file", "Cannot open file picker"), e))
@@ -127,8 +131,8 @@ internal fun EmbeddedYftReplaceAction(
         } catch (e: Exception) {
             finish(AppHelpers.describeError(tr(en, "Gagal membuka pemilih DDS", "Cannot open DDS picker"), e))
         }
-    }, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("embedded_replace_yft_dds")) {
-        Text(tr(en, "Replace DDS · Simpan YFT baru", "Replace DDS · Save new YFT"))
+    }, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("embedded_replace_${extension}_dds")) {
+        Text(tr(en, "Replace DDS · Simpan ${kind.name} baru", "Replace DDS · Save new ${kind.name}"))
     }
     Text(tr(en, "DDS DXT harus sama resolusi, format, mipmap, dan panjang data. Model/RPF sumber tidak ditimpa.",
         "DXT DDS must match resolution, format, mipmaps and data length. Source model/RPF is not overwritten."),

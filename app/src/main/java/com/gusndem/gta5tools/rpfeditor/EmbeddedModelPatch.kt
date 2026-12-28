@@ -7,8 +7,9 @@ import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 
 /** Bounded copy-out only. The original system and graphics arrays are never mutated. */
-internal class EmbeddedYftPatch(
+internal class EmbeddedModelPatch(
     private val parts: Rsc7.Parts,
+    private val kind: ModelFileKind,
     private val target: EmbeddedTextureData
 ) {
     companion object {
@@ -21,7 +22,7 @@ internal class EmbeddedYftPatch(
     }
 
     init {
-        require(parts.version == ModelFileKind.YFT.resourceVersion && supports(target))
+        require(parts.version == kind.resourceVersion && supports(target))
         require(Rsc7.sizeFromFlags(parts.systemFlags) == parts.system.size.toLong() &&
             Rsc7.sizeFromFlags(parts.graphicsFlags) == parts.graphics.size.toLong())
         require(target.bytes.bytes === parts.graphics && target.bytes.offset >= 0 &&

@@ -572,8 +572,8 @@ private fun EmbeddedTexturesDialog(state: ModelViewerState, controller: RpfEdito
         title = { Text(tr(en, "Tekstur tertanam", "Embedded textures")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(tr(en, "Pilih tekstur untuk preview, ekspor atau simpan salinan YFT baru.",
-                    "Select a texture to preview, export or save a new YFT copy."),
+                Text(tr(en, "Pilih tekstur untuk preview, ekspor atau simpan salinan model baru.",
+                    "Select a texture to preview, export or save a new model copy."),
                     style = MaterialTheme.typography.bodySmall)
                 if (state.fileKind == ModelFileKind.YFT) Text(
                     tr(en, "Drawable utama saja; fragment tambahan belum diperiksa.",

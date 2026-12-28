@@ -209,7 +209,8 @@ internal object YftModel {
         val drawable = drawables.first()
         // Keep at most one bounded graphics backing for exact embedded preview/export.
         // The legacy renderer and its texture selection remain unchanged.
-        val embeddedTextureScan = EmbeddedTextureInspector.scan(parts, drawables, retainPayloads = true)
+        val embeddedTextureScan = EmbeddedTextureInspector.scan(parts, drawables,
+            retainPayloads = true, modelKind = kind)
 
         // Shader tiap drawable + daftar tekstur tertanam.
         // Nama tekstur yang dirujuk shader dikumpulkan dulu,

@@ -13,7 +13,7 @@ class EmbeddedYftPatchTest {
     private val offset = 64
     private val info = EmbeddedTextureInfo("generated", 8, 8, 1, 2, f.label, f.code,
         EmbeddedPayloadStatus.IN_RANGE, length.toLong(), offset)
-    private val patch = EmbeddedYftPatch(parts, EmbeddedTextureData(info, f,
+    private val patch = EmbeddedModelPatch(parts, ModelFileKind.YFT, EmbeddedTextureData(info, f,
         Rsc7.Slice(parts.graphics, offset, length)))
 
     private fun dds(raw: ByteArray, format: TexFormat = f, width: Int = 8,

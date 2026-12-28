@@ -169,10 +169,8 @@ internal fun EmbeddedTexturePreviewDialog(
                 }
                 if (canPreview && !canPng) Text(tr(en, "PNG dibatasi hingga 16,8 juta piksel.",
                     "PNG limited to 16.8 million pixels."), style = MaterialTheme.typography.bodySmall)
-                if (state.fileKind == com.gusndem.gta5tools.rpfeditor.ModelFileKind.YFT) {
-                    EmbeddedYftReplaceAction(state, textureIndex, controller, en,
-                        enabled = !exporting, onBusy = { exporting = it }, onMessage = { message = it })
-                }
+                EmbeddedModelReplaceAction(state, textureIndex, controller, en,
+                    enabled = !exporting, onBusy = { exporting = it }, onMessage = { message = it })
                 if (exporting) Text(tr(en, "Memproses file…", "Processing file…"),
                     style = MaterialTheme.typography.bodySmall)
                 message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
