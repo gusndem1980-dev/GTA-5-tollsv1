@@ -55,4 +55,17 @@ class OivConflictPolicyTest {
         assertTrue(report.blocked)
         assertTrue(report.rows.all { it.target.kind == OivConflictPolicy.Kind.BLOCKED })
     }
+    @Test fun fileDirectoryAndNestedArchiveCollisionsAreBlocked() {
+        val file = target(0, a, listOf("trees.rpf", "new"), OivConflictPolicy.Kind.ADD)
+        val child = target(1, a, listOf("trees.rpf", "NEW/deep/item"), OivConflictPolicy.Kind.ADD)
+        val unrelated = target(2, a, listOf("other.rpf", "new/deep/item"))
+        val otherArchive = target(3, b, listOf("trees.rpf", "new/deep/item"))
+        val report = OivConflictPolicy.inspect(listOf(file, child, unrelated, otherArchive), emptyList())
+        assertEquals(listOf(OivConflictPolicy.Kind.BLOCKED, OivConflictPolicy.Kind.BLOCKED,
+            OivConflictPolicy.Kind.REPLACE, OivConflictPolicy.Kind.REPLACE), report.rows.map { it.target.kind })
+        val entireChild = target(4, a, listOf("trees.rpf"))
+        assertTrue(OivConflictPolicy.inspect(listOf(entireChild, file), emptyList()).rows.all {
+            it.target.kind == OivConflictPolicy.Kind.BLOCKED
+        })
+    }
 }

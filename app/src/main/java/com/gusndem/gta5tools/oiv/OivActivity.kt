@@ -12,9 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -358,245 +358,305 @@ private fun OivScreen(model: OivViewModel, english: Boolean, back: () -> Unit) {
     var showHistory by remember { mutableStateOf(false) }
     var permanentId by remember { mutableStateOf<String?>(null) }
     var cleanupId by remember { mutableStateOf<String?>(null) }
+    var page by rememberSaveable { mutableStateOf(0) }
+    var showGuide by remember { mutableStateOf(false) }
     val pack = model.pack
     val inspection = model.inspection
+    var allTargets by remember(pack) { mutableStateOf(false) }
+    val targetIndices = remember(pack, inspection) {
+        pack?.actions?.indices?.sortedBy { index ->
+            val row = inspection?.rows?.getOrNull(index)
+            when {
+                row?.target?.kind == OivConflictPolicy.Kind.BLOCKED -> 0
+                row?.matches?.isNotEmpty() == true -> 1
+                else -> 2
+            }
+        }.orEmpty()
+    }
     val ready = !model.busy && model.canInstall && model.tree != null &&
         pack != null && pack.actions.isNotEmpty() && pack.unsupported.isEmpty()
 
     BackHandler(enabled = model.busy) { }
     Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { padding ->
-        LazyColumn(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(vertical = 16.dp)
-        ) {
-            item {
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 TextButton(onClick = back, enabled = !model.busy) { Text(tr("Kembali", "Back")) }
-                Text("OIV Installer", style = MaterialTheme.typography.headlineMedium)
-                Text(tr("Eksperimental • RPF7 OPEN/NONE • Backup otomatis",
-                        "Experimental • RPF7 OPEN/NONE • Automatic backup"))
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { showGuide = true }, enabled = !model.busy) {
+                    Text(tr("Panduan", "Guide"))
+                }
             }
-            item {
-                Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !model.busy,
-                    modifier = Modifier.fillMaxWidth()) { Text(tr("Pilih paket OIV", "Choose OIV package")) }
-                OutlinedButton(onClick = { folder.launch(model.tree) }, enabled = !model.busy && model.stackReadable,
-                    modifier = Modifier.fillMaxWidth()) {
-                    Text(if (model.tree == null) tr("Pilih folder game (root)", "Choose game root folder")
-                        else tr("Ubah folder game (root)", "Change game root folder"))
-                }
-                Text(model.tree?.lastPathSegment ?: tr("Folder game belum dipilih", "No game folder selected"))
-                if (model.tree != null) Text(tr("Folder tersimpan otomatis", "Folder saved automatically"),
-                    style = MaterialTheme.typography.bodySmall)
-                if (model.installedPackages.isNotEmpty()) Text(tr(
-                    "Gunakan root yang sama sampai seluruh mod dipulihkan.",
-                    "Use the same root until all mods are restored."),
-                    style = MaterialTheme.typography.bodySmall)
+            Text("OIV Installer", Modifier.padding(horizontal = 20.dp),
+                style = MaterialTheme.typography.headlineMedium)
+            TabRow(selectedTabIndex = page) {
+                Tab(selected = page == 0, onClick = { page = 0 }, enabled = !model.busy,
+                    text = { Text(tr("Install OIV", "Install OIV")) })
+                Tab(selected = page == 1, onClick = { page = 1 }, enabled = !model.busy,
+                    text = { Text("Mod Manager (${model.installedPackages.size})") })
             }
-            if (model.busy) item {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(tr("Jangan tutup aplikasi atau jalankan game.", "Do not close the app or launch the game."))
-            }
-            if (model.status.isNotEmpty()) item { Text(model.status) }
-            if (pack != null) {
-                item {
-                    Text(pack.title, style = MaterialTheme.typography.titleLarge)
-                    Text(tr("${pack.actions.size} operasi arsip • ${pack.unsupported.size} tidak didukung",
-                            "${pack.actions.size} archive operations • ${pack.unsupported.size} unsupported"))
-                    OutlinedButton(onClick = model::checkTargets, enabled = ready,
-                        modifier = Modifier.fillMaxWidth()) {
-                        Text(if (inspection == null) tr("Periksa target & konflik", "Check targets & conflicts")
-                        else tr("Periksa ulang", "Check again"))
+            if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            key(page) {
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(vertical = 16.dp)
+                ) {
+                    if (model.busy) item {
+                        Text(tr("Jangan tutup aplikasi atau jalankan game.", "Do not close the app or launch the game."))
                     }
-                    if (inspection == null) Text(tr("Pemeriksaan target tidak mengubah RPF.",
-                        "Target check does not modify RPFs."))
-                    else {
-                        Text("ADD: ${inspection.addCount} • REPLACE: ${inspection.replaceCount} • CONFLICT: ${inspection.conflictCount}")
-                        if (inspection.blocked) Text(tr("Ada target tidak valid. Instalasi diblokir.",
-                            "Invalid targets found. Installation blocked."), color = MaterialTheme.colorScheme.error)
-                        if (inspection.sharedArchives > 0) Text(tr(
-                            "${inspection.sharedArchives} RPF dipakai bersama. Fallback dapat memerlukan backup arsip penuh.",
-                            "${inspection.sharedArchives} shared RPF(s). Fallback may require full backup."),
-                            color = MaterialTheme.colorScheme.tertiary)
-                        if (inspection.unknownMods.isNotEmpty()) Text(tr(
-                            "Riwayat target tidak tersedia: ${inspection.unknownMods.joinToString()}. Konflik tidak bisa dipastikan.",
-                            "Target history unavailable: ${inspection.unknownMods.joinToString()}. Conflicts cannot be ruled out."),
-                            color = MaterialTheme.colorScheme.error)
-                    }
-                }
-                itemsIndexed(pack.actions) { index, action ->
-                    val row = inspection?.rows?.getOrNull(index)
-                    val label = row?.target?.kind?.name ?: if (action.add) "ADD / REPLACE" else "REPLACE"
-                    val conflict = row?.matches?.isNotEmpty() == true
-                    val blocked = row?.target?.kind == OivConflictPolicy.Kind.BLOCKED
-                    Text(if (conflict) "$label • CONFLICT" else label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (conflict || blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-                    Text(action.destination(), style = MaterialTheme.typography.bodySmall)
-                    row?.target?.issue?.let { Text(it, color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall) }
-                    row?.matches?.forEach { match ->
-                        Text(if (match.exact) tr("Konflik: ${match.title}", "Conflict: ${match.title}")
-                            else tr("Kemungkinan konflik (V3): ${match.title}", "Possible conflict (V3): ${match.title}"),
-                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    }
-                    HorizontalDivider()
-                }
-                items(pack.unsupported) { unsupported ->
-                    Text(unsupported, color = MaterialTheme.colorScheme.error)
-                }
-                item {
-                    if (model.canInstall) {
-                        Text(tr("Mode backup", "Backup mode"), style = MaterialTheme.typography.titleMedium)
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            RadioButton(selected = !model.modifiedOnly && !model.fastInstall, onClick = { model.chooseBackupMode(false) }, enabled = !model.busy)
-                            Column {
-                                Text(tr("Arsip penuh (disarankan)", "Full archive (recommended)"))
-                                Text(tr("Restore RPF identik dengan original.", "Byte-identical original RPF restore."), style = MaterialTheme.typography.bodySmall)
+                    if (model.status.isNotEmpty()) item { Text(model.status) }
+                    if (page == 0) {
+                        item {
+                            Text(tr("RPF7 OPEN/NONE • Eksperimental", "RPF7 OPEN/NONE • Experimental"),
+                                style = MaterialTheme.typography.bodySmall)
+                            Button(onClick = { open.launch(arrayOf("*/*")) }, enabled = !model.busy,
+                                modifier = Modifier.fillMaxWidth()) { Text(tr("Pilih paket OIV", "Choose OIV package")) }
+                            OutlinedButton(onClick = { folder.launch(model.tree) }, enabled = !model.busy && model.stackReadable,
+                                modifier = Modifier.fillMaxWidth()) {
+                                Text(if (model.tree == null) tr("Pilih folder game (root)", "Choose game root folder")
+                                    else tr("Ubah folder game (root)", "Change game root folder"))
+                            }
+                            Text(model.tree?.lastPathSegment ?: tr("Folder game belum dipilih", "No game folder selected"))
+                            if (model.tree != null) Text(tr("Folder tersimpan otomatis", "Folder saved automatically"),
+                                style = MaterialTheme.typography.bodySmall)
+                            if (model.installedPackages.isNotEmpty()) Text(tr(
+                                "Gunakan root yang sama sampai seluruh mod dipulihkan.",
+                                "Use the same root until all mods are restored."),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (pack != null) {
+                            item {
+                                Text(pack.title, style = MaterialTheme.typography.titleLarge)
+                                Text(tr("${pack.actions.size} operasi arsip • ${pack.unsupported.size} tidak didukung",
+                                        "${pack.actions.size} archive operations • ${pack.unsupported.size} unsupported"))
+                                OutlinedButton(onClick = model::checkTargets, enabled = ready,
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (inspection == null) tr("Periksa target & konflik", "Check targets & conflicts")
+                                    else tr("Periksa ulang", "Check again"))
+                                }
+                                if (inspection == null) Text(tr("Pemeriksaan target tidak mengubah RPF.",
+                                    "Target check does not modify RPFs."))
+                                else {
+                                    Text("ADD: ${inspection.addCount} • REPLACE: ${inspection.replaceCount} • CONFLICT: ${inspection.conflictCount} • BLOCKED: ${inspection.rows.count { it.target.kind == OivConflictPolicy.Kind.BLOCKED }}")
+                                    if (inspection.blocked) Text(tr("Ada target tidak valid. Instalasi diblokir.",
+                                        "Invalid targets found. Installation blocked."), color = MaterialTheme.colorScheme.error)
+                                    if (inspection.sharedArchives > 0) Text(tr(
+                                        "${inspection.sharedArchives} RPF dipakai bersama. Fallback dapat memerlukan backup arsip penuh.",
+                                        "${inspection.sharedArchives} shared RPF(s). Fallback may require full backup."),
+                                        color = MaterialTheme.colorScheme.tertiary)
+                                    if (inspection.unknownMods.isNotEmpty()) Text(tr(
+                                        "Riwayat target tidak tersedia: ${inspection.unknownMods.joinToString()}. Konflik tidak bisa dipastikan.",
+                                        "Target history unavailable: ${inspection.unknownMods.joinToString()}. Conflicts cannot be ruled out."),
+                                        color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                            items(if (allTargets) targetIndices else targetIndices.take(6), key = { it }) { index ->
+                                val action = pack.actions[index]
+                                val row = inspection?.rows?.getOrNull(index)
+                                val label = row?.target?.kind?.name ?: if (action.add) "ADD / REPLACE" else "REPLACE"
+                                val conflict = row?.matches?.isNotEmpty() == true
+                                val blocked = row?.target?.kind == OivConflictPolicy.Kind.BLOCKED
+                                Text(if (conflict) "$label • CONFLICT" else label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (conflict || blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                                Text(action.destination(), style = MaterialTheme.typography.bodySmall)
+                                row?.target?.issue?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall) }
+                                row?.matches?.forEach { match ->
+                                    Text(if (match.exact) tr("Konflik: ${match.title}", "Conflict: ${match.title}")
+                                        else tr("Kemungkinan konflik (V3): ${match.title}", "Possible conflict (V3): ${match.title}"),
+                                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                                HorizontalDivider()
+                            }
+                            if (targetIndices.size > 6) item {
+                                TextButton(onClick = { allTargets = !allTargets }) {
+                                    Text(if (allTargets) tr("Ringkas daftar", "Collapse list")
+                                        else tr("Lihat semua ${targetIndices.size} target", "View all ${targetIndices.size} targets"))
+                                }
+                            }
+                            items(pack.unsupported) { unsupported ->
+                                Text(unsupported, color = MaterialTheme.colorScheme.error)
+                            }
+                            item {
+                                if (model.canInstall) {
+                                    Text(tr("Mode backup", "Backup mode"), style = MaterialTheme.typography.titleMedium)
+                                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                        RadioButton(selected = !model.modifiedOnly && !model.fastInstall, onClick = { model.chooseBackupMode(false) }, enabled = !model.busy)
+                                        Column {
+                                            Text(tr("Arsip penuh (disarankan)", "Full archive (recommended)"))
+                                            Text(tr("Restore RPF identik dengan original.", "Byte-identical original RPF restore."), style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                        RadioButton(selected = model.modifiedOnly && !model.fastInstall, onClick = { model.chooseBackupMode(true) }, enabled = !model.busy)
+                                        Column {
+                                            Text(tr("Hanya file yang dimodifikasi", "Modified files only"))
+                                            Text(tr("Lebih hemat penyimpanan permanen; restore melalui rebuild.",
+                                                "Less retained storage; restore by rebuilding."), style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                        RadioButton(selected = model.fastInstall, onClick = model::chooseFastInstall, enabled = !model.busy)
+                                        Column {
+                                            Text(tr("Fast Install (eksperimental)", "Fast Install (experimental)"))
+                                            Text(tr("Append langsung atau rebuild nested saja. Fallback aman bila tidak kompatibel.",
+                                                "Direct append or nested-only rebuild. Safe fallback if incompatible."),
+                                                style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                                Button(onClick = { confirm = true },
+                                    enabled = ready && inspection != null && !inspection.blocked,
+                                    modifier = Modifier.fillMaxWidth()) { Text(tr("Install dengan backup", "Install with backup")) }
+                                if (pack.unsupported.isNotEmpty()) Text(tr("Instalasi diblokir agar paket tidak terpasang sebagian.",
+                                    "Installation blocked to avoid a partial package."), color = MaterialTheme.colorScheme.error)
                             }
                         }
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            RadioButton(selected = model.modifiedOnly && !model.fastInstall, onClick = { model.chooseBackupMode(true) }, enabled = !model.busy)
-                            Column {
-                                Text(tr("Hanya file yang dimodifikasi", "Modified files only"))
-                                Text(tr("Lebih hemat penyimpanan permanen; restore melalui rebuild.",
-                                    "Less retained storage; restore by rebuilding."), style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        item {
+                            Text(if (model.stackReadable)
+                                tr("${model.installedPackages.size} paket terpasang", "${model.installedPackages.size} installed packages")
+                                else if (model.busy) tr("Memuat daftar paket...", "Loading packages...")
+                                else tr("Daftar paket tidak dapat dibaca", "Cannot read packages"))
+                            val total = if (model.stackReadable) OivManagerPolicy.totalBytes(model.installedPackages.map { it.backupBytes }) else null
+                            Text(tr("Total backup aktif: ${bytes(total)}", "Total active backup: ${bytes(total)}"))
+                            val leftovers = model.permanentPackages.filter { it.cleanupPending }
+                            if (leftovers.isNotEmpty()) Text(tr(
+                                "Sisa backup permanen: ${bytes(OivManagerPolicy.totalBytes(leftovers.map { it.remainingBytes }))}",
+                                "Remaining permanent backup: ${bytes(OivManagerPolicy.totalBytes(leftovers.map { it.remainingBytes }))}"),
+                                color = MaterialTheme.colorScheme.error)
+                            if (model.installedPackages.isNotEmpty()) {
+                                Text(tr("Restore terbaru dahulu; permanen terlama dahulu. Ekspor ZIP sebelum menghapus backup. ZIP untuk pemulihan manual.",
+                                    "Restore newest first; make oldest permanent first. Export ZIP before deleting backups. ZIP is for manual recovery."),
+                                    style = MaterialTheme.typography.bodySmall)
+                                OutlinedButton(onClick = { confirmAll = true },
+                                    enabled = !model.busy && model.canRestoreAll,
+                                    modifier = Modifier.fillMaxWidth()) { Text("Restore All") }
+                                if (!model.canRestoreAll && model.stackReadable) Text(tr(
+                                    "Pulihkan backup tertunda satu per satu sebelum Restore All.",
+                                    "Recover pending backups individually before Restore All."),
+                                    color = MaterialTheme.colorScheme.error)
+                            }
+                            OutlinedButton(onClick = { showHistory = true }, enabled = !model.busy && model.stackReadable,
+                                modifier = Modifier.fillMaxWidth()) { Text(tr("Riwayat", "History")) }
+                        }
+                        if (model.installedPackages.isNotEmpty()) {
+                            items(model.installedPackages.asReversed(), key = { it.id }) { installed ->
+                                val latest = installed.id == model.installedPackages.lastOrNull()?.id
+                                val oldest = installed.id == model.installedPackages.firstOrNull()?.id
+                                val mode = when (installed.mode) {
+                                    "fast-nested" -> "Fast Nested"
+                                    "fast" -> "Fast Append"
+                                    "modified" -> tr("File yang dimodifikasi", "Modified files")
+                                    "full" -> tr("Arsip penuh", "Full archive")
+                                    else -> tr("Tidak diketahui", "Unknown")
+                                }
+                                Text(installed.title, style = MaterialTheme.typography.titleMedium)
+                                Text("Mode: $mode")
+                                Text(tr("Backup: ${bytes(installed.backupBytes)}", "Backup: ${bytes(installed.backupBytes)}"))
+                                Text(installed.installedAt?.let { tr("Dipasang: ${oivDate(it, english)}",
+                                    "Installed: ${oivDate(it, english)}") } ?: tr("Tanggal instalasi tidak tercatat", "Install date not recorded"),
+                                    style = MaterialTheme.typography.bodySmall)
+                                if (installed.actionCount > 0) Text(tr("${installed.actionCount} operasi • ${installed.archivePaths.size} RPF",
+                                    "${installed.actionCount} operations • ${installed.archivePaths.size} RPFs"),
+                                    style = MaterialTheme.typography.bodySmall)
+                                if (!installed.active) Text(tr("Pemulihan diperlukan", "Recovery required"),
+                                    color = MaterialTheme.colorScheme.error)
+                                if (installed.changes != null) {
+                                    val added = installed.changes.count { it.kind == OivConflictPolicy.Kind.ADD }
+                                    val replaced = installed.changes.count { it.kind == OivConflictPolicy.Kind.REPLACE }
+                                    Text("ADD: $added • REPLACE: $replaced", style = MaterialTheme.typography.bodySmall)
+                                }
+                                TextButton(onClick = { detailId = installed.id }, enabled = !model.busy) {
+                                    Text(tr("Detail file", "File details"))
+                                }
+                                OutlinedButton(onClick = { exportBackup.launch(model.prepareExport(installed.id)) },
+                                    enabled = !model.busy && model.stackReadable && installed.readable,
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Text(tr("Ekspor backup (ZIP)", "Export backup (ZIP)"))
+                                }
+                                OutlinedButton(onClick = { restoreId = installed.id },
+                                    enabled = !model.busy && model.stackReadable && latest && installed.readable,
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (installed.mode in setOf("fast", "fast-nested")) "Fast Restore" else "Restore")
+                                }
+                                OutlinedButton(onClick = { permanentId = installed.id },
+                                    enabled = !model.busy && model.canRestoreAll && oldest,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Text(tr("Jadikan permanen", "Make permanent"))
+                                }
+                                HorizontalDivider()
                             }
                         }
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            RadioButton(selected = model.fastInstall, onClick = model::chooseFastInstall, enabled = !model.busy)
-                            Column {
-                                Text(tr("Fast Install (eksperimental)", "Fast Install (experimental)"))
-                                Text(tr("Append langsung atau rebuild nested saja. Fallback aman bila tidak kompatibel.",
-                                    "Direct append or nested-only rebuild. Safe fallback if incompatible."),
+                        if (model.permanentPackages.isNotEmpty()) {
+                            item {
+                                Text(tr("Riwayat permanen (${model.permanentPackages.size})",
+                                    "Permanent history (${model.permanentPackages.size})"),
+                                    style = MaterialTheme.typography.titleLarge)
+                                Text(tr("Tidak bisa di-restore otomatis. Riwayat semua root; mod permanen tidak termasuk deteksi konflik backup aktif.",
+                                    "No automatic restore. History across roots; permanent mods are not included in active-backup conflict detection."),
                                     style = MaterialTheme.typography.bodySmall)
                             }
+                            items(model.permanentPackages, key = { "permanent-${it.id}" }) { permanent ->
+                                Text(permanent.title, style = MaterialTheme.typography.titleMedium)
+                                Text(tr("Permanen: ${oivDate(permanent.at, english)}", "Permanent: ${oivDate(permanent.at, english)}"),
+                                    style = MaterialTheme.typography.bodySmall)
+                                permanent.rootName?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                if (permanent.cleanupPending) {
+                                    Text(tr("Sisa backup: ${bytes(permanent.remainingBytes)}",
+                                        "Remaining backup: ${bytes(permanent.remainingBytes)}"),
+                                        color = MaterialTheme.colorScheme.error)
+                                    OutlinedButton(onClick = { cleanupId = permanent.id },
+                                        enabled = !model.busy && model.stackReadable,
+                                        modifier = Modifier.fillMaxWidth()) { Text(tr("Hapus sisa backup", "Delete remaining backup")) }
+                                } else Text(tr("Backup dihapus · Tidak dapat restore", "Backup deleted · No restore"),
+                                    style = MaterialTheme.typography.bodySmall)
+                                HorizontalDivider()
+                            }
                         }
                     }
-                    Button(onClick = { confirm = true },
-                        enabled = ready && inspection != null && !inspection.blocked,
-                        modifier = Modifier.fillMaxWidth()) { Text(tr("Install dengan backup", "Install with backup")) }
-                    if (pack.unsupported.isNotEmpty()) Text(tr("Instalasi diblokir agar paket tidak terpasang sebagian.",
-                        "Installation blocked to avoid a partial package."), color = MaterialTheme.colorScheme.error)
+                    item {
+                        Text(tr("Tutup game saat instalasi dan restore.", "Close the game during install and restore."),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
-            }
-            item {
-                HorizontalDivider()
-                Text(tr("Mod Manager", "Mod Manager"), style = MaterialTheme.typography.titleLarge)
-                Text(if (model.stackReadable)
-                    tr("${model.installedPackages.size} paket terpasang", "${model.installedPackages.size} installed packages")
-                    else if (model.busy) tr("Memuat daftar paket...", "Loading packages...")
-                    else tr("Daftar paket tidak dapat dibaca", "Cannot read packages"))
-                val total = if (model.stackReadable) OivManagerPolicy.totalBytes(model.installedPackages.map { it.backupBytes }) else null
-                Text(tr("Total backup aktif: ${bytes(total)}", "Total active backup: ${bytes(total)}"))
-                val leftovers = model.permanentPackages.filter { it.cleanupPending }
-                if (leftovers.isNotEmpty()) Text(tr(
-                    "Sisa backup permanen: ${bytes(OivManagerPolicy.totalBytes(leftovers.map { it.remainingBytes }))}",
-                    "Remaining permanent backup: ${bytes(OivManagerPolicy.totalBytes(leftovers.map { it.remainingBytes }))}"),
-                    color = MaterialTheme.colorScheme.error)
-                if (model.installedPackages.isNotEmpty()) {
-                    Text(tr("Restore mulai dari paket terbaru. Jadikan permanen mulai dari paket terlama.",
-                        "Restore newest first. Make permanent oldest first."),
-                        style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = { confirmAll = true },
-                        enabled = !model.busy && model.canRestoreAll,
-                        modifier = Modifier.fillMaxWidth()) { Text("Restore All") }
-                    if (!model.canRestoreAll && model.stackReadable) Text(tr(
-                        "Pulihkan backup tertunda satu per satu sebelum Restore All.",
-                        "Recover pending backups individually before Restore All."),
-                        color = MaterialTheme.colorScheme.error)
-                }
-                OutlinedButton(onClick = { showHistory = true }, enabled = !model.busy && model.stackReadable,
-                    modifier = Modifier.fillMaxWidth()) { Text(tr("Riwayat", "History")) }
-            }
-            if (model.installedPackages.isNotEmpty()) {
-                items(model.installedPackages.asReversed(), key = { it.id }) { installed ->
-                    val latest = installed.id == model.installedPackages.lastOrNull()?.id
-                    val oldest = installed.id == model.installedPackages.firstOrNull()?.id
-                    val mode = when (installed.mode) {
-                        "fast-nested" -> "Fast Nested"
-                        "fast" -> "Fast Append"
-                        "modified" -> tr("File yang dimodifikasi", "Modified files")
-                        "full" -> tr("Arsip penuh", "Full archive")
-                        else -> tr("Tidak diketahui", "Unknown")
-                    }
-                    Text(installed.title, style = MaterialTheme.typography.titleMedium)
-                    Text("Mode: $mode")
-                    Text(tr("Backup: ${bytes(installed.backupBytes)}", "Backup: ${bytes(installed.backupBytes)}"))
-                    Text(installed.installedAt?.let { tr("Dipasang: ${oivDate(it, english)}",
-                        "Installed: ${oivDate(it, english)}") } ?: tr("Tanggal instalasi tidak tercatat", "Install date not recorded"),
-                        style = MaterialTheme.typography.bodySmall)
-                    if (installed.actionCount > 0) Text(tr("${installed.actionCount} operasi • ${installed.archivePaths.size} RPF",
-                        "${installed.actionCount} operations • ${installed.archivePaths.size} RPFs"),
-                        style = MaterialTheme.typography.bodySmall)
-                    if (!installed.active) Text(tr("Pemulihan diperlukan", "Recovery required"),
-                        color = MaterialTheme.colorScheme.error)
-                    if (installed.changes != null) {
-                        val added = installed.changes.count { it.kind == OivConflictPolicy.Kind.ADD }
-                        val replaced = installed.changes.count { it.kind == OivConflictPolicy.Kind.REPLACE }
-                        Text("ADD: $added • REPLACE: $replaced", style = MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(onClick = { detailId = installed.id }, enabled = !model.busy) {
-                        Text(tr("Detail file", "File details"))
-                    }
-                    OutlinedButton(onClick = { exportBackup.launch(model.prepareExport(installed.id)) },
-                        enabled = !model.busy && model.stackReadable && installed.readable,
-                        modifier = Modifier.fillMaxWidth()) {
-                        Text(tr("Ekspor backup (ZIP)", "Export backup (ZIP)"))
-                    }
-                    Text(tr("ZIP berisi data sebelum paket ini dipasang; pemulihan manual.",
-                        "ZIP contains data before this package was installed; manual recovery."),
-                        style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = { restoreId = installed.id },
-                        enabled = !model.busy && model.stackReadable && latest && installed.readable,
-                        modifier = Modifier.fillMaxWidth()) {
-                        Text(if (installed.mode in setOf("fast", "fast-nested")) "Fast Restore" else "Restore")
-                    }
-                    if (!latest) Text(tr("Restore paket yang lebih baru dahulu.", "Restore newer packages first."),
-                        style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = { permanentId = installed.id },
-                        enabled = !model.busy && model.canRestoreAll && oldest,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.fillMaxWidth()) {
-                        Text(tr("Jadikan permanen / Hapus backup", "Make permanent / Delete backup"))
-                    }
-                    if (!oldest) Text(tr("Jadikan paket yang lebih lama permanen dahulu.",
-                        "Make older packages permanent first."), style = MaterialTheme.typography.bodySmall)
-                    HorizontalDivider()
-                }
-            }
-            if (model.permanentPackages.isNotEmpty()) {
-                item {
-                    Text(tr("Riwayat permanen (${model.permanentPackages.size})",
-                        "Permanent history (${model.permanentPackages.size})"),
-                        style = MaterialTheme.typography.titleLarge)
-                    Text(tr("Tidak bisa di-restore otomatis. Riwayat semua root; mod permanen tidak termasuk deteksi konflik backup aktif.",
-                        "No automatic restore. History across roots; permanent mods are not included in active-backup conflict detection."),
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                items(model.permanentPackages, key = { "permanent-${it.id}" }) { permanent ->
-                    Text(permanent.title, style = MaterialTheme.typography.titleMedium)
-                    Text(tr("Permanen: ${oivDate(permanent.at, english)}", "Permanent: ${oivDate(permanent.at, english)}"),
-                        style = MaterialTheme.typography.bodySmall)
-                    permanent.rootName?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    if (permanent.cleanupPending) {
-                        Text(tr("Sisa backup: ${bytes(permanent.remainingBytes)}",
-                            "Remaining backup: ${bytes(permanent.remainingBytes)}"),
-                            color = MaterialTheme.colorScheme.error)
-                        OutlinedButton(onClick = { cleanupId = permanent.id },
-                            enabled = !model.busy && model.stackReadable,
-                            modifier = Modifier.fillMaxWidth()) { Text(tr("Hapus sisa backup", "Delete remaining backup")) }
-                    } else Text(tr("Backup dihapus · Tidak dapat restore", "Backup deleted · No restore"),
-                        style = MaterialTheme.typography.bodySmall)
-                    HorizontalDivider()
-                }
-            }
-            item {
-                Text(tr("Tutup game saat instalasi/restore. Butuh ruang untuk backup dan hasil rebuild. Tekstur PC tidak dikonversi otomatis; gunakan aset kompatibel Android.",
-                    "Close the game during install/restore. Backup and rebuild need free storage. PC textures are not converted automatically; use Android-compatible assets."),
-                    style = MaterialTheme.typography.bodySmall)
             }
         }
     }
+    if (showGuide) AlertDialog(onDismissRequest = { showGuide = false },
+        title = { Text(tr("Cara penggunaan", "How to use")) },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    Text(tr("Install OIV", "Install OIV"), style = MaterialTheme.typography.titleMedium)
+                    Text(tr(
+                        "1. Tutup game dan editor lain. Pilih root game sekali.\n2. Pilih OIV, lalu periksa target.\n3. Pilih mode backup dan install.\nADD = file baru; REPLACE = file lama; CONFLICT = mod lain menyentuh target; BLOCKED = tidak dapat diinstall.",
+                        "1. Close the game and other editors. Choose the game root once.\n2. Choose an OIV and check targets.\n3. Select backup mode and install.\nADD = new file; REPLACE = existing file; CONFLICT = another mod touches the target; BLOCKED = cannot install."))
+                }
+                item {
+                    Text(tr("Mode backup", "Backup modes"), style = MaterialTheme.typography.titleMedium)
+                    Text(tr(
+                        "Arsip penuh: restore identik dengan backup.\nFile saja: backup lebih kecil, restore melalui rebuild dan layout RPF dapat berubah.\nFast: append atau rebuild nested; ukuran RPF bisa bertambah. Fallback aman bila tidak kompatibel. RPF bersama dapat membutuhkan backup penuh.",
+                        "Full archive: byte-identical restore.\nFiles only: smaller backup, rebuild restore may change RPF layout.\nFast: append or nested rebuild; RPF can grow. Safe fallback if incompatible. Shared RPFs may require full backup."))
+                }
+                item {
+                    Text("Mod Manager", style = MaterialTheme.typography.titleMedium)
+                    Text(tr(
+                        "Restore dari mod terbaru. Restore All hanya memulihkan backup aktif. Ekspor ZIP berisi data sebelum mod tersebut (bisa termasuk mod lama), untuk pemulihan manual. Jadikan permanen hanya dari mod terlama: backup dihapus, tidak bisa dibatalkan otomatis, tidak mengecilkan RPF, dan konflik dengan mod permanen tidak terlacak.",
+                        "Restore newest first. Restore All recovers active backups only. Export ZIP contains pre-mod data (may include earlier mods), for manual recovery. Make oldest permanent first: deletes backup, cannot be automatically undone, does not shrink RPF, and permanent-mod conflicts are not tracked."))
+                }
+                item {
+                    Text(tr("Penting", "Important"), style = MaterialTheme.typography.titleMedium)
+                    Text(tr(
+                        "Hanya RPF7 OPEN/NONE dan aset kompatibel Android. Siapkan ruang staging/backup. Jangan uninstall, hapus data, downgrade atau pindah perangkat saat backup aktif. Backup dan root OIV tidak ikut backup/migrasi otomatis Android. Simpan ZIP dan salinan RPF asli secara manual. Jika arsip berubah di luar aplikasi, restore dapat ditolak; pertahankan backup.",
+                        "RPF7 OPEN/NONE and Android-compatible assets only. Allow free staging/backup space. Do not uninstall, clear data, downgrade or migrate devices with active backups. OIV backups and root are excluded from Android automatic backup/migration. Keep ZIPs and full original RPF copies manually. External archive changes can block restore; retain backups."))
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showGuide = false }) { Text(tr("Tutup", "Close")) } })
     if (confirm && inspection != null && !inspection.blocked) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text(tr("Konfirmasi instalasi", "Confirm installation")) },
         text = {

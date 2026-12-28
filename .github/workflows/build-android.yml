@@ -93,6 +93,9 @@ jobs:
       - name: Run unit tests
         run: bash gradlew testDebugUnitTest --stacktrace
 
+      - name: Compile Android instrumentation tests
+        run: bash gradlew assembleDebugAndroidTest --stacktrace
+
       - name: Build Debug APK
         run: bash gradlew assembleDebug --stacktrace
 

@@ -33,9 +33,39 @@ internal object OivConflictPolicy {
 
     fun inspect(targets: List<Target>, history: List<History>): Inspection {
         val duplicates = targets.mapNotNull { it.exactKey }.groupingBy { it }.eachCount()
+        // A proposed file cannot also be a directory, nor can a package
+        // replace an archive and simultaneously modify files inside it.
+        val collisions = mutableSetOf<String>()
+        for (target in targets) {
+            val key = target.exactKey ?: continue
+            val leafStart = key.lastIndexOf('\u0000') + 1
+            var parent = key.lastIndexOf('/')
+            while (parent >= leafStart) {
+                val ancestor = key.substring(0, parent)
+                if (ancestor in duplicates) {
+                    collisions.add(ancestor)
+                    collisions.add(key)
+                }
+                parent = key.lastIndexOf('/', parent - 1)
+            }
+            var separator = leafStart - 1
+            while (separator > target.archiveKey.length) {
+                val ancestor = key.substring(0, separator)
+                if (ancestor in duplicates) {
+                    collisions.add(ancestor)
+                    collisions.add(key)
+                }
+                separator = key.lastIndexOf('\u0000', separator - 1)
+            }
+        }
         val rows = targets.map { target ->
-            val checked = if (target.exactKey != null && (duplicates[target.exactKey] ?: 0) > 1)
-                target.copy(kind = Kind.BLOCKED, issue = "Duplicate resolved destination") else target
+            val checked = when {
+                target.exactKey != null && (duplicates[target.exactKey] ?: 0) > 1 ->
+                    target.copy(kind = Kind.BLOCKED, issue = "Duplicate resolved destination")
+                target.exactKey != null && target.exactKey in collisions ->
+                    target.copy(kind = Kind.BLOCKED, issue = "File/directory or nested archive target collision")
+                else -> target
+            }
             val matches = history.asReversed().mapNotNull { layer ->
                 if (target.archiveKey !in layer.archives) null
                 else if (layer.exactKeys != null) {

@@ -27,6 +27,17 @@ internal class OivTargetScanner(private val engine: OivInstaller, private val ca
                 try {
                     val existing = engine.selectEntry(archive.entries, a.target)
                     val path = engine.resolvedLeafPath(archive.entries, a, existing)
+                    if (existing == null && a.add) {
+                        var parent = path.substringBeforeLast('/', "")
+                        while (parent.isNotEmpty()) {
+                            val ancestor = engine.selectEntry(archive.entries, parent)
+                            if (ancestor != null) {
+                                require(ancestor.kind == RpfEntryKind.DIRECTORY) { "Parent not a directory: $parent" }
+                                break
+                            }
+                            parent = parent.substringBeforeLast('/', "")
+                        }
+                    }
                     val actualChain = chain + path
                     when {
                         existing != null && (existing.kind == RpfEntryKind.DIRECTORY || existing.encrypted) ->

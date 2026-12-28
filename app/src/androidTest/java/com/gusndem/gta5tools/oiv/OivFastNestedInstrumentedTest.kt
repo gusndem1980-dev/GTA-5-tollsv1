@@ -151,6 +151,8 @@ class OivFastNestedInstrumentedTest {
                 ParcelFileDescriptor.open(parent, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
                     scanner.scan(fd, parent.length(), "synthetic-doc", actions.withIndex().toList())
                 }
+            val invalidParent = OivPackage.Action(nestedPath, "keep.txt/new/added.txt", "unused-parent", true)
+            assertEquals(OivConflictPolicy.Kind.BLOCKED, scan(listOf(invalidParent)).single().kind)
             val inspected = scan(targets)
             assertEquals(listOf(OivConflictPolicy.Kind.REPLACE, OivConflictPolicy.Kind.ADD,
                 OivConflictPolicy.Kind.REPLACE, OivConflictPolicy.Kind.REPLACE, OivConflictPolicy.Kind.BLOCKED),

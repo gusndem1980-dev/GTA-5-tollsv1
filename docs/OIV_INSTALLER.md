@@ -90,6 +90,13 @@ It does not import StefanT's source, game assets, encryption keys, native hooks,
 
 - User-reported V5.1/V5.2 device verification (2026-12-28): remembered root selection works; backup deletion released the intended backup data; displayed game RPF size remained as before deletion; installed mod worked in-game. The result confirms functional permanence without RPF size change, but does not independently prove byte equality or explicitly confirm restoring a newer overlapping mod after committing the oldest layer. V5.2 GitHub Actions succeeded ([52212451616](https://github.com/gusndem1980-dev/GTA-5-tollsv1/actions/runs/52212451616)).
 
+## RC1 — release candidate (not published)
+
+- Split Install OIV and Mod Manager into tabs, add bilingual guide and expandable target preview, and show explicit BLOCKED count with priority to problematic targets. Existing confirmation and journal behavior remains unchanged.
+- Extend read-only preflight to reject an ADD beneath an existing file, file/directory collisions among proposed targets, and replacement of a nested archive while also changing its contents. No game writes are performed by inspection.
+- Exclude private OIV backups/journals/history and remembered SAF root preference from Android Auto Backup and device-transfer rules. Keep complete originals and export ZIPs manually before uninstalling/clearing data/migrating; an exported ZIP is not an automatic import. Other app settings retain existing backup rules.
+- CI additionally compiles Android instrumentation tests. This does not execute them. See [RC1 release checklist](OIV_RELEASE_CHECKLIST.md) for outstanding device and regression gates. No version, signing, engine, compaction, branch merge or public release changes.
+
 ## Limits / testing
 - Development decision (2026-12-28): defer RPF compaction. User observed stable displayed RPF sizes across install/restore in device tests and prefers preserving the verified Fast Install/Restore engine rather than adding an optional rebuild. Revisit only if repeated permanent installations produce a measurable persistent size increase. Rounded size observations do not demonstrate that Fast Append never grows an archive.
 
