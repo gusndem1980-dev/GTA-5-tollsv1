@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -39,12 +41,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +71,7 @@ import com.gusndem.gta5tools.rpfeditor.ModelGlView
 import com.gusndem.gta5tools.rpfeditor.ModelFileKind
 import com.gusndem.gta5tools.rpfeditor.ModelInspection
 import com.gusndem.gta5tools.rpfeditor.ModelInspectionRules
+import com.gusndem.gta5tools.rpfeditor.ModelQuickSearch
 import com.gusndem.gta5tools.rpfeditor.PreviewBackground
 import com.gusndem.gta5tools.rpfeditor.PreviewCameraPreset
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
@@ -80,6 +85,13 @@ internal fun Editor3DScreen(
 ) {
     val en = controller.isEnglish
     val parts = controller.editor3dParts
+    val shown by remember(controller) {
+        derivedStateOf {
+            val query = controller.editor3dSearchQuery
+            if (query.isBlank()) parts.toList()
+            else parts.filter { ModelQuickSearch.matches(query, it.label, it.entry?.displayPath.orEmpty()) }
+        }
+    }
 
     if (controller.archive == null) {
         Box(modifier = modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -167,19 +179,42 @@ internal fun Editor3DScreen(
                 .testTag("open_loose_model_button")) {
             Text(tr(en, "Buka model lepas", "Open loose model"))
         }
+        OutlinedTextField(
+            value = controller.editor3dSearchQuery,
+            onValueChange = { controller.editor3dSearchQuery = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                .testTag("editor3d_quick_search"),
+            singleLine = true,
+            placeholder = { Text(tr(en, "Cari nama file…", "Search file name…")) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = {
+                if (controller.editor3dSearchQuery.isNotBlank()) IconButton(
+                    onClick = { controller.editor3dSearchQuery = "" },
+                    modifier = Modifier.testTag("editor3d_search_clear")
+                ) { Icon(Icons.Rounded.Close, contentDescription = tr(en, "Hapus pencarian", "Clear search")) }
+            }
+        )
+        if (controller.editor3dSearchQuery.isNotBlank()) Text(
+            tr(en, "${shown.size} dari ${parts.size} file", "${shown.size} of ${parts.size} files"),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        if (parts.isEmpty()) {
+        if (shown.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    tr(en, "Tidak ada file YFT, YDD, YDR, atau YTD di arsip ini.", "No YFT, YDD, YDR, or YTD files found here."),
+                    if (controller.editor3dSearchQuery.isNotBlank()) tr(en,
+                        "Tidak ada file yang cocok.", "No matching files.")
+                    else tr(en, "Tidak ada file YFT, YDD, YDR, atau YTD di arsip ini.",
+                        "No YFT, YDD, YDR, or YTD files found here."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize().testTag("editor3d_list")) {
-                items(parts, key = { "${it.badge}_${it.label}_${it.entry?.index ?: 0}" }) { part ->
+                items(shown, key = { "${it.badge}_${it.label}_${it.entry?.index ?: 0}" }) { part ->
                     val icon = when (part.badge) {
                         "YTD" -> Icons.Rounded.Image
                         "RPF" -> Icons.Rounded.FolderZip
@@ -526,9 +561,10 @@ private fun ModelInfoDialog(state: ModelViewerState, en: Boolean, onEmbedded: ()
 private fun EmbeddedTexturesDialog(state: ModelViewerState, controller: RpfEditorController, en: Boolean, onClose: () -> Unit) {
     val scan = state.model.embeddedTextures
     var selectedIndex by remember(scan) { mutableStateOf<Int?>(null) }
-    val selected = selectedIndex?.let { scan.payload(it) }
-    if (selected != null) {
-        EmbeddedTexturePreviewDialog(state, selected, controller, en) { selectedIndex = null }
+    val index = selectedIndex
+    val selected = index?.let { scan.payload(it) }
+    if (selected != null && index != null) {
+        EmbeddedTexturePreviewDialog(state, selected, index, controller, en) { selectedIndex = null }
         return
     }
     AlertDialog(
@@ -536,8 +572,8 @@ private fun EmbeddedTexturesDialog(state: ModelViewerState, controller: RpfEdito
         title = { Text(tr(en, "Tekstur tertanam", "Embedded textures")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(tr(en, "Pilih tekstur untuk preview atau ekspor. Tidak mengubah model.",
-                    "Select a texture to preview or export. No model writes."),
+                Text(tr(en, "Pilih tekstur untuk preview, ekspor atau simpan salinan YFT baru.",
+                    "Select a texture to preview, export or save a new YFT copy."),
                     style = MaterialTheme.typography.bodySmall)
                 if (state.fileKind == ModelFileKind.YFT) Text(
                     tr(en, "Drawable utama saja; fragment tambahan belum diperiksa.",

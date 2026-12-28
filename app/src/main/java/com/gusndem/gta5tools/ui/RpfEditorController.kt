@@ -121,6 +121,7 @@ internal class RpfEditorController(private val appContext: Context) {
     // 3D Editor state
     val editor3dParts = mutableStateListOf<Editor3dPart>()
     var editor3dSubtitle by mutableStateOf("")
+    var editor3dSearchQuery by mutableStateOf("")
 
     // Inline YTD thumbnail previews for file lists
     val ytdRowPreviews = mutableStateMapOf<String, Bitmap?>()
@@ -445,6 +446,7 @@ internal class RpfEditorController(private val appContext: Context) {
                     currentArchiveFile?.delete()
                     currentArchiveFile = null
                     selectedUri = uri
+                    editor3dSearchQuery = ""
                     archiveDisplayName = name
                     archive = parsed
                     currentFolderPath = ""
@@ -1390,6 +1392,7 @@ internal class RpfEditorController(private val appContext: Context) {
                         hasBeenSaved = false
                     )
                     archiveStack.add(level)
+                    editor3dSearchQuery = ""
                     clearCurrentStaging(false)
                     clearRpfSelection()
                     clearYtdRowPreviews()
@@ -1426,6 +1429,7 @@ internal class RpfEditorController(private val appContext: Context) {
     private fun popArchiveLevel(rebuiltNested: File?) {
         if (archiveStack.isEmpty()) return
         val parent = archiveStack.removeAt(archiveStack.lastIndex)
+        editor3dSearchQuery = ""
         val oldNestedFile = currentArchiveFile
         clearCurrentStaging(true)
         clearRpfSelection()

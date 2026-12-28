@@ -13,7 +13,8 @@ internal enum class EmbeddedPayloadStatus { IN_RANGE, UNKNOWN_FORMAT, INVALID_PA
 internal data class EmbeddedTextureScan(
     val textures: List<EmbeddedTextureInfo> = emptyList(),
     val incomplete: Boolean = false,
-    private val graphicsBacking: ByteArray? = null
+    private val graphicsBacking: ByteArray? = null,
+    private val yftSource: Rsc7.Parts? = null
 ) {
     /** Only the exact checked range of the chosen embedded object; never an external YTD. */
     fun payload(index: Int): EmbeddedTextureData? {
@@ -27,6 +28,24 @@ internal data class EmbeddedTextureScan(
             info.levels !in 1..TexFormat.fullMipCount(info.width, info.height)) return null
         if (length != format.chainSize(info.width, info.height, info.levels)) return null
         return EmbeddedTextureData(info, format, Rsc7.Slice(backing, offset, length.toInt()))
+    }
+
+    /** M5.3: only one unambiguous, complete, non-overlapping DXT payload in the primary YFT dictionary. */
+    fun yftPatch(index: Int): EmbeddedYftPatch? {
+        val parts = yftSource ?: return null
+        if (incomplete || parts.version != 162) return null
+        val chosen = payload(index) ?: return null
+        if (!EmbeddedYftPatch.supports(chosen)) return null
+        val start = chosen.bytes.offset.toLong()
+        val end = start + chosen.bytes.size
+        for (otherIndex in textures.indices) {
+            if (otherIndex == index) continue
+            val other = payload(otherIndex) ?: return null
+            val otherStart = other.bytes.offset.toLong()
+            val otherEnd = otherStart + other.bytes.size
+            if (start < otherEnd && otherStart < end) return null
+        }
+        return EmbeddedYftPatch(parts, chosen)
     }
 }
 
@@ -42,6 +61,7 @@ internal object EmbeddedTextureInspector {
     private const val MAX_NAME_BYTES = 512
 
     const val MAX_RETAINED_GRAPHICS = 64 * 1024 * 1024
+    private const val MAX_PATCH_SYSTEM = 16 * 1024 * 1024
 
     fun scan(parts: Rsc7.Parts, drawableOffsets: List<Int>,
              retainPayloads: Boolean = false): EmbeddedTextureScan {
@@ -55,7 +75,14 @@ internal object EmbeddedTextureInspector {
         fun finish(partial: Boolean): EmbeddedTextureScan {
             val backing = parts.graphics.takeIf { retainPayloads &&
                 it.size <= MAX_RETAINED_GRAPHICS && found.any { info -> info.status == EmbeddedPayloadStatus.IN_RANGE } }
-            return EmbeddedTextureScan(found.toList(), partial, backing)
+            // System bytes are needed only for bounded standalone YFT output. No repacking.
+            val source = parts.takeIf { backing != null && !partial && it.version == 162 &&
+                it.system.size <= MAX_PATCH_SYSTEM &&
+                Rsc7.sizeFromFlags(it.systemFlags) == it.system.size.toLong() &&
+                Rsc7.sizeFromFlags(it.graphicsFlags) == it.graphics.size.toLong() &&
+                found.any { info -> info.status == EmbeddedPayloadStatus.IN_RANGE &&
+                    info.formatCode in setOf(TexFormat.DXT1.code, TexFormat.DXT3.code, TexFormat.DXT5.code) } }
+            return EmbeddedTextureScan(found.toList(), partial, backing, source)
         }
 
         fun inSystem(off: Int, length: Int): Boolean =

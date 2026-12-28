@@ -54,6 +54,7 @@ import kotlin.math.roundToInt
 internal fun EmbeddedTexturePreviewDialog(
     state: ModelViewerState,
     data: EmbeddedTextureData,
+    textureIndex: Int,
     controller: RpfEditorController,
     en: Boolean,
     onClose: () -> Unit
@@ -168,7 +169,11 @@ internal fun EmbeddedTexturePreviewDialog(
                 }
                 if (canPreview && !canPng) Text(tr(en, "PNG dibatasi hingga 16,8 juta piksel.",
                     "PNG limited to 16.8 million pixels."), style = MaterialTheme.typography.bodySmall)
-                if (exporting) Text(tr(en, "Mengekspor tekstur…", "Exporting texture…"),
+                if (state.fileKind == com.gusndem.gta5tools.rpfeditor.ModelFileKind.YFT) {
+                    EmbeddedYftReplaceAction(state, textureIndex, controller, en,
+                        enabled = !exporting, onBusy = { exporting = it }, onMessage = { message = it })
+                }
+                if (exporting) Text(tr(en, "Memproses file…", "Processing file…"),
                     style = MaterialTheme.typography.bodySmall)
                 message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }

@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EmbeddedTextureInspectorTest {
-    private fun fixture(): Rsc7.Parts = Rsc7.Parts(162, 0, 0, ByteArray(1024), ByteArray(512))
+    private fun fixture(): Rsc7.Parts = Rsc7.Parts(162, 1 shl 26, 1 shl 27, ByteArray(1024), ByteArray(512))
     private fun ptr(w: BinWriter, at: Int, target: Int) = w.u64(at, Rsc7.SYSTEM_BASE + target)
     private fun dictionary(p: Rsc7.Parts) {
         val w = BinWriter(p.system)
@@ -72,6 +72,26 @@ class EmbeddedTextureInspectorTest {
         ptr(w, 0x188, 0x300)
         p.system.copyInto(p.system, 0x300, 0x200, 0x278)
         assertEquals(2, EmbeddedTextureInspector.scan(p, listOf(0)).textures.size)
+    }
+
+    @Test fun patchRequiresCompleteUnambiguousYftDictionary() {
+        val p = fixture()
+        dictionary(p)
+        assertNotNull(EmbeddedTextureInspector.scan(p, listOf(0), true).yftPatch(0))
+        assertNull(EmbeddedTextureInspector.scan(p, listOf(0), false).yftPatch(0))
+        assertNull(EmbeddedTextureInspector.scan(p, listOf(0), true).yftPatch(1))
+        val w = BinWriter(p.system)
+        w.u16(0x138, 2)
+        ptr(w, 0x188, 0x300)
+        p.system.copyInto(p.system, 0x300, 0x200, 0x278)
+        // Separate texture objects aliasing the same physical bytes cannot be replaced.
+        assertNull(EmbeddedTextureInspector.scan(p, listOf(0), true).yftPatch(0))
+        w.u64(0x370, Rsc7.GRAPHICS_BASE + 128)
+        assertNotNull(EmbeddedTextureInspector.scan(p, listOf(0), true).yftPatch(0))
+        w.u32(0x358, 0x12345678)
+        assertNull(EmbeddedTextureInspector.scan(p, listOf(0), true).yftPatch(0))
+        w.u64(0x188, Long.MAX_VALUE)
+        assertNull(EmbeddedTextureInspector.scan(p, listOf(0), true).yftPatch(0))
     }
 
     @Test fun unknownFormatAndBadPayloadRemainVisibleWithoutClaimingValidRange() {
