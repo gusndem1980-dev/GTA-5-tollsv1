@@ -5,16 +5,21 @@ internal data class EmbeddedTextureInfo(
     val name: String, val width: Int, val height: Int, val depth: Int,
     val levels: Int, val formatLabel: String, val formatCode: Int,
     val status: EmbeddedPayloadStatus, val payloadBytes: Long?,
-    val graphicsOffset: Int? = null
+    val graphicsOffset: Int? = null,
+    val systemOffset: Int? = null,
+    val stride: Int? = null
 )
 
 internal enum class EmbeddedPayloadStatus { IN_RANGE, UNKNOWN_FORMAT, INVALID_PAYLOAD }
+
+internal data class EmbeddedGraphicsPointer(val systemOffset: Int, val graphicsOffset: Long)
 
 internal data class EmbeddedTextureScan(
     val textures: List<EmbeddedTextureInfo> = emptyList(),
     val incomplete: Boolean = false,
     private val graphicsBacking: ByteArray? = null,
-    private val patchSource: EmbeddedPatchSource? = null
+    private val patchSource: EmbeddedPatchSource? = null,
+    private val graphicsPointers: List<EmbeddedGraphicsPointer>? = null
 ) {
     /** Only the exact checked range of the chosen embedded object; never an external YTD. */
     fun payload(index: Int): EmbeddedTextureData? {
@@ -30,7 +35,7 @@ internal data class EmbeddedTextureScan(
         return EmbeddedTextureData(info, format, Rsc7.Slice(backing, offset, length.toInt()))
     }
 
-    /** Same-layout copy-out of one unambiguous DXT payload. */
+    /** Same-layout replacement plus optional conservative in-place resolution change. */
     fun modelPatch(index: Int, expectedKind: ModelFileKind): EmbeddedModelPatch? {
         val source = patchSource ?: return null
         if (incomplete || source.kind != expectedKind) return null
@@ -38,15 +43,74 @@ internal data class EmbeddedTextureScan(
         if (!EmbeddedModelPatch.supports(chosen)) return null
         val start = chosen.bytes.offset.toLong()
         val end = start + chosen.bytes.size
+        val others = mutableListOf<EmbeddedTextureData>()
         for (otherIndex in textures.indices) {
             if (otherIndex == index) continue
             val other = payload(otherIndex) ?: return null
             val otherStart = other.bytes.offset.toLong()
             val otherEnd = otherStart + other.bytes.size
             if (start < otherEnd && otherStart < end) return null
+            others.add(other)
         }
         if (source.protectedGraphics.any { start < it.end && it.start < end }) return null
-        return EmbeddedModelPatch(source.parts, source.kind, chosen)
+        val resizeCapacity = safeResizeCapacity(source, chosen, others)
+        return EmbeddedModelPatch(source.parts, source.kind, chosen, resizeCapacity)
+    }
+
+    /**
+     * Resize only when every graphics pointer is accounted for, all other known
+     * allocations precede the target, and the rest of the segment is zero padding.
+     * Unknown pointer types (including unparsed YFT fragment geometry) keep the
+     * existing exact-layout replacement available but disable resize.
+     */
+    private fun safeResizeCapacity(
+        source: EmbeddedPatchSource,
+        chosen: EmbeddedTextureData,
+        others: List<EmbeddedTextureData>
+    ): Int? {
+        val parts = source.parts
+        val graphics = parts.graphics
+        val start = chosen.bytes.offset.toLong()
+        val end = start + chosen.bytes.size
+        if (end > graphics.size.toLong()) return null
+        if (source.protectedGraphics.any { it.end > start }) return null
+        if (others.any { it.bytes.offset.toLong() + it.bytes.size > start }) return null
+        if (chosen.info.stride != chosen.format.stride(chosen.info.width)) return null
+        for (i in end.toInt() until graphics.size) {
+            if (graphics[i] != 0.toByte()) return null
+        }
+
+        val pointers = graphicsPointers ?: return null
+        val targetSlot = chosen.info.systemOffset?.plus(0x70) ?: return null
+        if (targetSlot < 0 || targetSlot % 8 != 0 || targetSlot > parts.system.size - 8) return null
+
+        val expected = HashMap<Int, ModelGraphicsRange>()
+        val allTextures = listOf(chosen) + others
+        for (texture in allTextures) {
+            val systemOffset = texture.info.systemOffset ?: return null
+            val slot = systemOffset + 0x70
+            if (slot < 0 || slot % 8 != 0 || slot > parts.system.size - 8) return null
+            val textureStart = texture.bytes.offset.toLong()
+            val textureEnd = textureStart + texture.bytes.size
+            if (texture !== chosen && textureEnd > start) return null
+            if (expected.put(slot, ModelGraphicsRange(textureStart, textureEnd, slot)) != null) return null
+        }
+        for (geometry in source.protectedGraphics) {
+            val slot = geometry.pointerSlot ?: return null
+            if (slot < 0 || slot % 8 != 0 || slot > parts.system.size - 8 ||
+                geometry.end > start) return null
+            if (expected.put(slot, geometry) != null) return null
+        }
+
+        val seen = HashSet<Int>()
+        for (pointer in pointers) {
+            val range = expected[pointer.systemOffset] ?: return null
+            if (pointer.graphicsOffset != range.start) return null
+            if (pointer.systemOffset != targetSlot && range.end > start) return null
+            seen.add(pointer.systemOffset)
+        }
+        if (targetSlot !in seen || expected.keys.any { it !in seen }) return null
+        return graphics.size - start.toInt()
     }
 
     // Preserve the existing YFT test/API contract.
@@ -97,7 +161,20 @@ internal object EmbeddedTextureInspector {
             } else null
             val source = if (protected != null && kind != null)
                 EmbeddedPatchSource(parts, kind, protected) else null
-            return EmbeddedTextureScan(found.toList(), partial, backing, source)
+            val pointers = if (canRetain) {
+                val graphicsEnd = Rsc7.GRAPHICS_BASE + parts.graphics.size
+                buildList {
+                    var slot = 0
+                    while (slot <= sys.size - 8) {
+                        val value = r.u64(slot)
+                        if (value >= Rsc7.GRAPHICS_BASE && value <= graphicsEnd) {
+                            add(EmbeddedGraphicsPointer(slot, value - Rsc7.GRAPHICS_BASE))
+                        }
+                        slot += 8
+                    }
+                }
+            } else null
+            return EmbeddedTextureScan(found.toList(), partial, backing, source, pointers)
         }
 
         fun inSystem(off: Int, length: Int): Boolean =
@@ -147,6 +224,7 @@ internal object EmbeddedTextureInspector {
                 val w = r.u16(t + 0x50)
                 val h = r.u16(t + 0x52)
                 val depth = r.u16(t + 0x54)
+                val stride = r.u16(t + 0x56)
                 val code = r.u32(t + 0x58)
                 val levels = r.u8(t + 0x5D)
                 val format = TexFormat.fromCode(code)
@@ -169,7 +247,7 @@ internal object EmbeddedTextureInspector {
                 found.add(EmbeddedTextureInfo(label, w, h, depth, levels,
                     format?.label ?: "0x" + Integer.toHexString(code).uppercase(java.util.Locale.ROOT),
                     code, status, expected.takeIf { status == EmbeddedPayloadStatus.IN_RANGE },
-                    gfxOff.toInt().takeIf { status == EmbeddedPayloadStatus.IN_RANGE }))
+                    gfxOff.toInt().takeIf { status == EmbeddedPayloadStatus.IN_RANGE }, t, stride))
             }
         }
         return finish(incomplete)

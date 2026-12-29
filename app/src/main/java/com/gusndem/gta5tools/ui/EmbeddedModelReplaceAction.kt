@@ -18,11 +18,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import com.gusndem.gta5tools.rpfeditor.AppHelpers
+import com.gusndem.gta5tools.rpfeditor.EmbeddedDdsPayload
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 
-private data class PendingModelReplacement(val dds: Uri, val bytes: ByteArray)
+private data class PendingModelReplacement(val dds: Uri, val payload: EmbeddedDdsPayload)
 
 @Composable
 internal fun EmbeddedModelReplaceAction(
@@ -72,8 +73,8 @@ internal fun EmbeddedModelReplaceAction(
                     // No source write. Verify the generated resource before opening the SAF destination.
                     val generated = File.createTempFile("embedded_copy_", ".$extension", controller.cacheDir)
                     temp = generated
-                    generated.outputStream().buffered(64 * 1024).use { patch.write(selected.bytes, it) }
-                    generated.inputStream().buffered(64 * 1024).use { patch.verify(selected.bytes, it) }
+                    generated.outputStream().buffered(64 * 1024).use { patch.write(selected.payload, it) }
+                    generated.inputStream().buffered(64 * 1024).use { patch.verify(selected.payload, it) }
                     val expected = generated.inputStream().use { digest(it) }
                     val out = controller.contentResolver.openOutputStream(dest, "wt")
                         ?: error("Cannot create destination.")
@@ -100,13 +101,13 @@ internal fun EmbeddedModelReplaceAction(
         } else {
             controller.worker.execute {
                 try {
-                    val bytes = controller.contentResolver.openInputStream(uri)?.use { patch.readDds(it) }
+                    val payload = controller.contentResolver.openInputStream(uri)?.use { patch.readDdsForReplacement(it) }
                         ?: error("Cannot open DDS.")
                     controller.onUi {
                         if (!active[0] || controller.modelViewer?.model !== state.model) {
                             finish(null)
                         } else {
-                            pending = PendingModelReplacement(uri, bytes)
+                            pending = PendingModelReplacement(uri, payload)
                             if (direct) {
                                 confirmDirect = true
                                 return@onUi
@@ -166,14 +167,18 @@ internal fun EmbeddedModelReplaceAction(
             val selected = pending
             pending = null
             if (selected == null) finish(null)
-            else controller.applyEmbeddedArchive(state, patch, selected.bytes, ::finish)
+            else controller.applyEmbeddedArchive(state, patch, selected.payload, ::finish)
         }) { Text(tr(en, "Simpan dengan backup", "Save with backup")) } },
         dismissButton = { TextButton(onClick = { confirmDirect = false; pending = null; finish(null) }) {
             Text(tr(en, "Batal", "Cancel"))
         } }
     )
-    Text(tr(en, "DDS DXT harus sama resolusi, format, mipmap, dan panjang data. Simpan model baru tidak mengubah RPF sumber.",
-        "DXT DDS must match resolution, format, mipmaps and data length. Saving a new model does not change the source RPF."),
+    Text(if (patch.supportsResize) tr(en,
+        "Resize aman aktif untuk tekstur ini. Format DXT harus sama dan data baru harus muat pada ruang graphics yang tervalidasi.",
+        "Safe resize is available for this texture. Keep the DXT format and fit the validated graphics capacity.")
+        else tr(en,
+        "Perubahan resolusi tidak aman untuk layout ini. DDS harus sama resolusi, format, mipmap, dan panjang data.",
+        "Resolution changes are not safe for this layout. DDS must match the original resolution, format, mipmaps and data length."),
         style = MaterialTheme.typography.bodySmall)
 }
 

@@ -1,6 +1,10 @@
 package com.gusndem.gta5tools.rpfeditor
 
-internal data class ModelGraphicsRange(val start: Long, val end: Long)
+internal data class ModelGraphicsRange(
+    val start: Long,
+    val end: Long,
+    val pointerSlot: Int? = null
+)
 
 /**
  * Conservative write gate for the established YDR/YDD drawable layout. Inspect
@@ -29,12 +33,12 @@ internal object ModelGraphicsGuard {
             return at.toInt().takeIf { valid(it, size) }
         }
 
-        fun record(ptr: Long, bytes: Long): Boolean {
+        fun record(ptr: Long, bytes: Long, pointerSlot: Int): Boolean {
             if (bytes <= 0) return false
             if (ptr >= Rsc7.GRAPHICS_BASE) {
                 val start = ptr - Rsc7.GRAPHICS_BASE
                 if (start >= parts.graphics.size || bytes > parts.graphics.size.toLong() - start) return false
-                ranges.add(ModelGraphicsRange(start, start + bytes))
+                ranges.add(ModelGraphicsRange(start, start + bytes, pointerSlot))
                 return true
             }
             if (ptr < Rsc7.SYSTEM_BASE) return false
@@ -87,8 +91,8 @@ internal object ModelGraphicsGuard {
                         val vc = r.u16(geom + 0x60).toLong().let { if (it > 0) it else r.u64(vb + 0x18) }
                         if (vc !in 1..65535 || ic !in 1..3_000_000 || stride < 12) return null
                         val ib = off(r.u64(geom + 0x38), 0x18) ?: return null
-                        if (!record(r.u64(vb + 0x20), vc * stride) ||
-                            !record(r.u64(ib + 0x10), ic.toLong() * 2)) return null
+                        if (!record(r.u64(vb + 0x20), vc * stride, vb + 0x20) ||
+                            !record(r.u64(ib + 0x10), ic.toLong() * 2, ib + 0x10)) return null
                     }
                 }
             }

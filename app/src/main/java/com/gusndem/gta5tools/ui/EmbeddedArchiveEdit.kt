@@ -6,6 +6,7 @@ import com.gusndem.gta5tools.SafeUriWriter
 import com.gusndem.gta5tools.rpfeditor.AppHelpers
 import com.gusndem.gta5tools.rpfeditor.EmbeddedBackupRecord
 import com.gusndem.gta5tools.rpfeditor.EmbeddedModelPatch
+import com.gusndem.gta5tools.rpfeditor.EmbeddedDdsPayload
 import com.gusndem.gta5tools.rpfeditor.Rpf7Archive
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
 import com.gusndem.gta5tools.rpfeditor.Rpf7Writer
@@ -59,7 +60,7 @@ private fun entrySha(file: File, entry: Rpf7Entry): String {
 
 /** Re-read the exact path from a fresh root backup, never rebuild stale cached nested archives. */
 internal fun RpfEditorController.applyEmbeddedArchive(
-    state: ModelViewerState, patch: EmbeddedModelPatch, bytes: ByteArray, onFinished: (String) -> Unit
+    state: ModelViewerState, patch: EmbeddedModelPatch, payload: EmbeddedDdsPayload, onFinished: (String) -> Unit
 ) {
     if (!canApplyEmbedded(state)) {
         onFinished(tr(isEnglish, "RPF berubah, ada staging atau backup aktif. Buka ulang model.",
@@ -98,8 +99,8 @@ internal fun RpfEditorController.applyEmbeddedArchive(
                 "Source model changed. Reopen it before replacing."
             }
             var replacement = File(work, "replacement.rsc")
-            replacement.outputStream().buffered(64 * 1024).use { patch.write(bytes, it) }
-            replacement.inputStream().buffered(64 * 1024).use { patch.verify(bytes, it) }
+            replacement.outputStream().buffered(64 * 1024).use { patch.write(payload, it) }
+            replacement.inputStream().buffered(64 * 1024).use { patch.verify(payload, it) }
             for (i in levels.indices.reversed()) {
                 val path = source.paths[i]
                 val output = File(work, "rebuilt_$i.rpf")
