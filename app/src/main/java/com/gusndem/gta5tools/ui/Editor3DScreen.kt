@@ -60,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -313,6 +314,7 @@ internal fun ModelViewerOverlay(
     var showView by remember(state.model) { mutableStateOf(false) }
     var showYtdChoices by remember(state.model) { mutableStateOf(false) }
     var autoRotate by remember(state.model) { mutableStateOf(false) }
+    val latestAutoRotate by rememberUpdatedState(autoRotate)
     var photoPreview by remember(state.model) { mutableStateOf<Bitmap?>(null) }
     var photoCaptureBusy by remember(state.model) { mutableStateOf(false) }
     val companions = remember(state.entry, controller.archive, controller.versionTick) {
@@ -443,13 +445,12 @@ internal fun ModelViewerOverlay(
 
     DisposableEffect(state.model, lifecycleOwner) {
         captureSession.set(true)
-        glView.onResume()
         glView.showModel(state.model)
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     glView.onResume()
-                    glView.setAutoRotate(autoRotate)
+                    glView.setAutoRotate(latestAutoRotate)
                 }
                 Lifecycle.Event.ON_STOP -> glView.onPause()
                 else -> Unit
