@@ -165,7 +165,7 @@ internal object EmbeddedTextureInspector {
                 EmbeddedPatchSource(parts, kind, protected) else null
             val pointers = if (canRetain) {
                 val graphicsEnd = Rsc7.GRAPHICS_BASE + parts.graphics.size
-                buildList {
+                buildList<EmbeddedGraphicsPointer> {
                     var slot = 0
                     while (slot <= sys.size - 8) {
                         val value = r.u64(slot)
