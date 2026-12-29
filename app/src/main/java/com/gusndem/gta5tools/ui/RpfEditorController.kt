@@ -19,7 +19,9 @@ import androidx.compose.runtime.setValue
 import com.gusndem.gta5tools.rpfeditor.AppHelpers
 import com.gusndem.gta5tools.rpfeditor.BatchEntryInfo
 import com.gusndem.gta5tools.rpfeditor.CacheCleanup
-import com.gusndem.gta5tools.rpfeditor.ClothingFilter
+import com.gusndem.gta5tools.rpfeditor.RpfEntrySortKey
+import com.gusndem.gta5tools.rpfeditor.RpfEntrySortOrder
+import com.gusndem.gta5tools.rpfeditor.RpfEntrySorter
 import com.gusndem.gta5tools.rpfeditor.PreviewVerdict
 import com.gusndem.gta5tools.rpfeditor.Rpf7Archive
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
@@ -68,7 +70,7 @@ internal class RpfEditorController(private val appContext: Context) {
     var currentArchiveFile by mutableStateOf<File?>(null)
     var currentFolderPath by mutableStateOf("")
     var searchQuery by mutableStateOf("")
-    var clothingFilter by mutableStateOf(ClothingFilter.ALL)
+    var entrySortOrder by mutableStateOf(RpfEntrySortOrder.NAME_ASC)
     var visibleEntryLimit by mutableIntStateOf(200)
     var versionTick by mutableIntStateOf(0)
 
@@ -453,7 +455,6 @@ internal class RpfEditorController(private val appContext: Context) {
                     archive = parsed
                     currentFolderPath = ""
                     searchQuery = ""
-                    clothingFilter = ClothingFilter.ALL
                     visibleEntryLimit = 200
                     hasShownAutoConsentThisArchive = false
                     versionTick++
@@ -485,54 +486,48 @@ internal class RpfEditorController(private val appContext: Context) {
         val seenDirs = mutableSetOf<String>()
 
         if (q.isNotEmpty()) {
-            // Search across entire archive level
-            for (e in parsed.entries) {
-                if (e.displayPath.isEmpty()) continue
-                val shown = stagedRenames[e.displayPath] ?: e.name
-                if (shown.lowercase(Locale.US).contains(q) &&
-                    clothingFilter.matches(shown, e.kind == RpfEntryKind.DIRECTORY)
-                ) {
-                    rows.add(EntryRow.Existing(e))
+            // Search across the current archive level; sorting is applied afterwards.
+            for (entry in parsed.entries) {
+                if (entry.displayPath.isEmpty()) continue
+                val shown = stagedRenames[entry.displayPath] ?: entry.name
+                if (shown.lowercase(Locale.US).contains(q)) {
+                    rows.add(EntryRow.Existing(entry))
                 }
             }
             for ((path, file) in stagedAdditions) {
-                val nm = path.substringAfterLast('/')
-                if (nm.lowercase(Locale.US).contains(q) && clothingFilter.matches(nm, false)) {
+                val name = path.substringAfterLast('/')
+                if (name.lowercase(Locale.US).contains(q)) {
                     rows.add(EntryRow.AddedFile(path, file))
                 }
             }
             for (path in stagedNewFolders) {
-                val nm = path.substringAfterLast('/')
-                if (nm.lowercase(Locale.US).contains(q) && clothingFilter.matches(nm, true)) {
+                val name = path.substringAfterLast('/')
+                if (name.lowercase(Locale.US).contains(q)) {
                     rows.add(EntryRow.AddedFolder(path))
                 }
             }
         } else {
-            // Current folder direct children
-            for (e in parsed.entries) {
-                val dp = e.displayPath
-                if (dp.isEmpty()) continue
-                val parent = dp.substringBeforeLast('/', "")
+            // Current folder direct children.
+            for (entry in parsed.entries) {
+                val displayPath = entry.displayPath
+                if (displayPath.isEmpty()) continue
+                val parent = displayPath.substringBeforeLast('/', "")
                 if (parent == folder) {
-                    val shown = stagedRenames[dp] ?: e.name
-                    if (clothingFilter.matches(shown, e.kind == RpfEntryKind.DIRECTORY)) {
-                        rows.add(EntryRow.Existing(e))
-                        if (e.kind == RpfEntryKind.DIRECTORY) seenDirs.add(dp.lowercase(Locale.US))
+                    rows.add(EntryRow.Existing(entry))
+                    if (entry.kind == RpfEntryKind.DIRECTORY) {
+                        seenDirs.add(displayPath.lowercase(Locale.US))
                     }
                 }
             }
             for ((path, file) in stagedAdditions) {
                 val parent = path.substringBeforeLast('/', "")
                 if (parent == folder) {
-                    val nm = path.substringAfterLast('/')
-                    if (clothingFilter.matches(nm, false)) rows.add(EntryRow.AddedFile(path, file))
+                    rows.add(EntryRow.AddedFile(path, file))
                 } else if (path.startsWith(prefix)) {
                     val rest = path.removePrefix(prefix)
                     if ('/' in rest) {
                         val subDir = prefix + rest.substringBefore('/')
-                        if (seenDirs.add(subDir.lowercase(Locale.US)) &&
-                            clothingFilter.matches(subDir.substringAfterLast('/'), true)
-                        ) {
+                        if (seenDirs.add(subDir.lowercase(Locale.US))) {
                             rows.add(EntryRow.AddedFolder(subDir))
                         }
                     }
@@ -541,25 +536,36 @@ internal class RpfEditorController(private val appContext: Context) {
             for (path in stagedNewFolders) {
                 val parent = path.substringBeforeLast('/', "")
                 if (parent == folder && seenDirs.add(path.lowercase(Locale.US))) {
-                    val nm = path.substringAfterLast('/')
-                    if (clothingFilter.matches(nm, true)) rows.add(EntryRow.AddedFolder(path))
+                    rows.add(EntryRow.AddedFolder(path))
                 }
             }
         }
 
-        return rows.sortedWith(compareBy<EntryRow> {
-            when (it) {
-                is EntryRow.Existing -> if (it.entry.kind == RpfEntryKind.DIRECTORY) 0 else 1
-                is EntryRow.AddedFolder -> 0
-                is EntryRow.AddedFile -> 1
+        return RpfEntrySorter.sort(rows, entrySortOrder) { row ->
+            when (row) {
+                is EntryRow.Existing -> {
+                    val entry = row.entry
+                    val isDirectory = entry.kind == RpfEntryKind.DIRECTORY
+                    val name = stagedRenames[entry.displayPath] ?: entry.name
+                    val stagedSize = if (isDirectory) null else stagedReplacements[entry.displayPath]?.length()
+                    RpfEntrySortKey(
+                        name = name,
+                        isDirectory = isDirectory,
+                        sizeBytes = if (isDirectory) 0L else (stagedSize ?: entry.displaySize)
+                    )
+                }
+                is EntryRow.AddedFile -> RpfEntrySortKey(
+                    name = row.path.substringAfterLast('/'),
+                    isDirectory = false,
+                    sizeBytes = row.file.length()
+                )
+                is EntryRow.AddedFolder -> RpfEntrySortKey(
+                    name = row.path.substringAfterLast('/'),
+                    isDirectory = true,
+                    sizeBytes = 0L
+                )
             }
-        }.thenBy {
-            when (it) {
-                is EntryRow.Existing -> (stagedRenames[it.entry.displayPath] ?: it.entry.name).lowercase(Locale.US)
-                is EntryRow.AddedFolder -> it.path.substringAfterLast('/').lowercase(Locale.US)
-                is EntryRow.AddedFile -> it.path.substringAfterLast('/').lowercase(Locale.US)
-            }
-        })
+        }
     }
 
     fun isEntryDeleted(path: String): Boolean =
@@ -1403,7 +1409,6 @@ internal class RpfEditorController(private val appContext: Context) {
                     archive = parsed
                     currentFolderPath = ""
                     searchQuery = ""
-                    clothingFilter = ClothingFilter.ALL
                     visibleEntryLimit = 200
                     versionTick++
                     refreshEditor3dList()
@@ -1452,7 +1457,6 @@ internal class RpfEditorController(private val appContext: Context) {
         archive = parent.archive
         currentFolderPath = parent.currentFolderPath
         searchQuery = ""
-        clothingFilter = ClothingFilter.ALL
         visibleEntryLimit = 200
         versionTick++
         refreshEditor3dList()

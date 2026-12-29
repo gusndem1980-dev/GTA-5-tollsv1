@@ -52,7 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.gusndem.gta5tools.rpfeditor.AppHelpers
-import com.gusndem.gta5tools.rpfeditor.ClothingFilter
+import com.gusndem.gta5tools.rpfeditor.RpfEntrySortOrder
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
 import com.gusndem.gta5tools.rpfeditor.RpfEntryKind
 import com.gusndem.gta5tools.ui.theme.ErrorColor
@@ -171,26 +171,26 @@ internal fun AppDialogsHost(
             )
         }
 
-        is AppDialog.ClothingFilterDialog -> {
+        is AppDialog.SortOrderDialog -> {
             AlertDialog(
                 onDismissRequest = dismiss,
-                title = { Text(tr(en, "Filter Jenis File", "Filter File Type")) },
+                title = { Text(tr(en, "Urutkan File", "Sort Files")) },
                 text = {
-                    Column(modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
-                        ClothingFilter.entries.forEach { f ->
-                            val selected = controller.clothingFilter == f
+                    Column(modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                        RpfEntrySortOrder.entries.forEach { order ->
+                            val selected = controller.entrySortOrder == order
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        controller.clothingFilter = f
+                                        controller.entrySortOrder = order
                                         dismiss()
                                     }
                                     .padding(vertical = 12.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = f.label(en),
+                                    text = order.label(en),
                                     style = MaterialTheme.typography.bodyLarge.copy(
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                                     ),

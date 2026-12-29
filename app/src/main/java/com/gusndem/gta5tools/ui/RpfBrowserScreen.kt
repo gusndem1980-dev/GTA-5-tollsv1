@@ -30,7 +30,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFolderUpload
-import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
@@ -70,7 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.gusndem.gta5tools.rpfeditor.AppHelpers
-import com.gusndem.gta5tools.rpfeditor.ClothingFilter
+import com.gusndem.gta5tools.rpfeditor.RpfEntrySortOrder
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
 import com.gusndem.gta5tools.rpfeditor.RpfEntryKind
 import com.gusndem.gta5tools.ui.theme.ErrorColor
@@ -107,8 +107,8 @@ internal fun RpfBrowserScreen(
     val tick = controller.versionTick
     val folder = controller.currentFolderPath
     val query = controller.searchQuery
-    val filter = controller.clothingFilter
-    val allRows = remember(parsed, tick, folder, query, filter) {
+    val sortOrder = controller.entrySortOrder
+    val allRows = remember(parsed, tick, folder, query, sortOrder) {
         controller.currentFolderRows()
     }
     val shownRows = remember(allRows, controller.visibleEntryLimit) {
@@ -368,21 +368,21 @@ internal fun RpfBrowserScreen(
                         textStyle = MaterialTheme.typography.bodyMedium
                     )
                     IconButton(
-                        onClick = { controller.activeDialog = AppDialog.ClothingFilterDialog },
-                        modifier = Modifier.testTag("filter_button")
+                        onClick = { controller.activeDialog = AppDialog.SortOrderDialog },
+                        modifier = Modifier.testTag("sort_button")
                     ) {
                         Icon(
-                            Icons.Rounded.FilterList,
-                            contentDescription = tr(en, "Filter jenis", "Filter type"),
-                            tint = if (filter != ClothingFilter.ALL) MaterialTheme.colorScheme.primary
+                            Icons.Rounded.Sort,
+                            contentDescription = tr(en, "Urutkan file", "Sort files"),
+                            tint = if (sortOrder != RpfEntrySortOrder.NAME_ASC) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                if (filter != ClothingFilter.ALL) {
+                if (sortOrder != RpfEntrySortOrder.NAME_ASC) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = tr(en, "Filter: ", "Filter: ") + filter.label(en),
+                        text = tr(en, "Urutan: ", "Sort: ") + sortOrder.label(en),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -395,7 +395,7 @@ internal fun RpfBrowserScreen(
         if (allRows.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    text = if (query.isNotEmpty() || filter != ClothingFilter.ALL)
+                    text = if (query.isNotEmpty())
                         tr(en, "Tidak ada file yang cocok.", "No matching files.")
                     else tr(en, "Folder ini kosong.", "This folder is empty."),
                     style = MaterialTheme.typography.bodyMedium,

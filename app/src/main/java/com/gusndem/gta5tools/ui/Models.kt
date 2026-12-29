@@ -2,7 +2,6 @@ package com.gusndem.gta5tools.ui
 
 import android.graphics.Bitmap
 import android.net.Uri
-import com.gusndem.gta5tools.rpfeditor.ClothingFilter
 import com.gusndem.gta5tools.rpfeditor.PreviewVerdict
 import com.gusndem.gta5tools.rpfeditor.Rpf7Archive
 import com.gusndem.gta5tools.rpfeditor.Rpf7Entry
@@ -197,7 +196,7 @@ internal data class ModelViewerState(
 
 internal sealed class AppDialog {
     data object Settings : AppDialog()
-    data object ClothingFilterDialog : AppDialog()
+    data object SortOrderDialog : AppDialog()
     data object CreateFolder : AppDialog()
     data object ConfirmDiscard : AppDialog()
     data object ConfirmSave : AppDialog()
