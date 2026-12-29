@@ -448,11 +448,11 @@ internal fun ModelViewerOverlay(
         glView.showModel(state.model)
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> {
+                Lifecycle.Event.ON_RESUME -> {
                     glView.onResume()
                     glView.setAutoRotate(latestAutoRotate)
                 }
-                Lifecycle.Event.ON_STOP -> glView.onPause()
+                Lifecycle.Event.ON_PAUSE -> glView.onPause()
                 else -> Unit
             }
         }
