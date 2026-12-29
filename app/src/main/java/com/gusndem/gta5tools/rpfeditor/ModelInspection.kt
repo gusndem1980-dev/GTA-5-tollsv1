@@ -10,6 +10,20 @@ internal enum class PreviewBackground(val red: Float, val green: Float, val blue
 
 internal data class PreviewCamera(val yaw: Float = -35f, val pitch: Float = 18f, val zoom: Float = 1f)
 
+/** Bounded, opt-in orbit motion for the 3D preview. */
+internal object PreviewAutoRotation {
+    const val DEGREES_PER_SECOND = 18f
+    const val MAX_FRAME_DELTA_NANOS = 100_000_000L
+
+    fun advance(camera: PreviewCamera, elapsedNanos: Long): PreviewCamera {
+        val bounded = elapsedNanos.coerceIn(0L, MAX_FRAME_DELTA_NANOS)
+        val delta = bounded.toDouble() / 1_000_000_000.0 * DEGREES_PER_SECOND
+        val rawYaw = camera.yaw + delta.toFloat()
+        val wrappedYaw = ((rawYaw + 180f) % 360f + 360f) % 360f - 180f
+        return camera.copy(yaw = wrappedYaw)
+    }
+}
+
 // GTA +Y maps to GL -Z; vehicle front is therefore viewed from yaw 180.
 internal enum class PreviewCameraPreset(val yaw: Float, val pitch: Float) {
     DEFAULT(-35f, 18f), FRONT(180f, 0f), REAR(0f, 0f),

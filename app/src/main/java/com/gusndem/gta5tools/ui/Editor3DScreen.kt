@@ -1,5 +1,12 @@
 package com.gusndem.gta5tools.ui
 
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +34,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ColorLens
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
@@ -43,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.Image
@@ -66,6 +75,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.gusndem.gta5tools.rpfeditor.EmbeddedPayloadStatus
 import com.gusndem.gta5tools.rpfeditor.ModelGlView
 import com.gusndem.gta5tools.rpfeditor.ModelFileKind
@@ -290,7 +302,9 @@ internal fun ModelViewerOverlay(
 ) {
     val en = controller.isEnglish
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val glView = remember { ModelGlView(context) }
+    val captureSession = remember(state.model) { AtomicBoolean(true) }
     val archiveEntry = state.entry
     val previewOnly = archiveEntry == null || state.fileKind == ModelFileKind.YDR
     var showInfo by remember(state.model) { mutableStateOf(false) }
@@ -298,6 +312,9 @@ internal fun ModelViewerOverlay(
     var showParts by remember(state.model) { mutableStateOf(false) }
     var showView by remember(state.model) { mutableStateOf(false) }
     var showYtdChoices by remember(state.model) { mutableStateOf(false) }
+    var autoRotate by remember(state.model) { mutableStateOf(false) }
+    var photoPreview by remember(state.model) { mutableStateOf<Bitmap?>(null) }
+    var photoCaptureBusy by remember(state.model) { mutableStateOf(false) }
     val companions = remember(state.entry, controller.archive, controller.versionTick) {
         if (archiveEntry == null) emptyList() else ModelYtdLink.companions(controller.archive?.entries.orEmpty(), archiveEntry)
             .filterNot { controller.isEntryDeleted(it.displayPath) }
@@ -306,6 +323,79 @@ internal fun ModelViewerOverlay(
     fun applyInspection(next: ModelInspection) {
         inspection = ModelInspectionRules.normalize(state.model, state.pedModelIndex, next)
         glView.setInspection(inspection)
+    }
+
+    val photoName = remember(state.title) {
+        val base = state.title.substringAfterLast('/').substringBeforeLast('.')
+            .replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_').take(48)
+            .ifBlank { "model" }
+        "${base}_preview.png"
+    }
+    val savePhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("image/png")
+    ) { uri ->
+        val bitmap = photoPreview
+        if (uri != null && bitmap != null) {
+            val saved = runCatching {
+                val output = context.contentResolver.openOutputStream(uri)
+                    ?: error("Cannot open the selected output.")
+                output.use { stream ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                        "PNG encoding failed."
+                    }
+                }
+            }
+            if (saved.isSuccess) {
+                photoPreview = null
+                controller.toast("Preview PNG berhasil disimpan.", "Preview PNG saved.")
+            } else {
+                controller.toast("Gagal menyimpan PNG: ${saved.exceptionOrNull()?.message}",
+                    "PNG save failed: ${saved.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun capturePhoto() {
+        if (photoCaptureBusy) return
+        val width = glView.width
+        val height = glView.height
+        if (width <= 0 || height <= 0) {
+            controller.toast("Preview belum siap diambil.", "Preview is not ready to capture.")
+            return
+        }
+        if (width.toLong() * height.toLong() > 16_777_216L) {
+            controller.toast("Resolusi layar melebihi batas foto 16 MP.",
+                "Screen resolution exceeds the 16 MP photo limit.")
+            return
+        }
+        val bitmap = try {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            controller.toast("Memori tidak cukup untuk mengambil foto.",
+                "Not enough memory to capture the preview.")
+            return
+        }
+        photoCaptureBusy = true
+        glView.requestRender()
+        try {
+            PixelCopy.request(glView, bitmap, { result ->
+                photoCaptureBusy = false
+                if (!captureSession.get()) {
+                    bitmap.recycle()
+                } else if (result == PixelCopy.SUCCESS) {
+                    photoPreview = bitmap
+                } else {
+                    bitmap.recycle()
+                    controller.toast("Pengambilan foto gagal (kode $result).",
+                        "Photo capture failed (code $result).")
+                }
+            }, Handler(Looper.getMainLooper()))
+        } catch (_: RuntimeException) {
+            photoCaptureBusy = false
+            bitmap.recycle()
+            controller.toast("Permukaan preview belum siap. Coba lagi.",
+                "Preview surface is not ready. Try again.")
+        }
     }
 
     BackHandler(onBack = onClose)
@@ -338,19 +428,46 @@ internal fun ModelViewerOverlay(
         },
         confirmButton = { TextButton(onClick = { showYtdChoices = false }) { Text(tr(en, "Batal", "Cancel")) } }
     )
-    if (showView) ModelViewDialog(state, en, inspection, onChange = ::applyInspection,
+    if (showView) ModelViewDialog(state, en, inspection, autoRotate,
+        onChange = ::applyInspection,
+        onAutoRotate = {
+            autoRotate = it
+            glView.setAutoRotate(it)
+        },
         onCamera = { glView.setCameraPreset(it) }, onClose = { showView = false })
+    photoPreview?.let { bitmap ->
+        ModelPhotoPreviewDialog(bitmap, en,
+            onSave = { savePhotoLauncher.launch(photoName) },
+            onClose = { photoPreview = null })
+    }
 
-    DisposableEffect(state.model) {
+    DisposableEffect(state.model, lifecycleOwner) {
+        captureSession.set(true)
         glView.onResume()
         glView.showModel(state.model)
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    glView.onResume()
+                    glView.setAutoRotate(autoRotate)
+                }
+                Lifecycle.Event.ON_STOP -> glView.onPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
         glView.onWireframeUnavailable = {
             inspection = inspection.copy(wireframe = false)
             glView.setInspection(inspection)
             controller.toast("Wireframe tidak dapat dialokasikan.", "Unable to allocate wireframe.")
         }
         onDispose {
+            captureSession.set(false)
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             glView.onWireframeUnavailable = null
+            glView.setAutoRotate(false)
+            autoRotate = false
+            photoPreview = null
             glView.clearModel()
             glView.onPause()
         }
@@ -383,6 +500,15 @@ internal fun ModelViewerOverlay(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                IconButton(
+                    onClick = ::capturePhoto,
+                    enabled = !photoCaptureBusy,
+                    modifier = Modifier.testTag("model_photo_button")
+                ) {
+                    Icon(Icons.Rounded.PhotoCamera,
+                        contentDescription = tr(en, "Ambil foto preview", "Capture preview photo"),
+                        tint = Color.White)
                 }
                 TextButton(onClick = { showInfo = true }, modifier = Modifier.testTag("model_info_button")) {
                     Text("Info", color = Color.White)
@@ -421,7 +547,7 @@ internal fun ModelViewerOverlay(
                 }
                 if (inspection.wireframe) Text("Wireframe", color = Color(0xFF9BE8F0),
                     style = MaterialTheme.typography.bodySmall)
-                if ((state.isPed && state.pedModelCount > 1) ||
+                if ((state.isPed && (state.pedModelCount > 1 || state.pedTextureCount > 1)) ||
                     (state.fileKind == ModelFileKind.YFT && (state.paintCombos.isNotEmpty() || state.liveryTextures.isNotEmpty()))) Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -437,9 +563,22 @@ internal fun ModelViewerOverlay(
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Outfit ${state.pedModelIndex + 1}/${state.pedModelCount}")
+                            Text(tr(en, "Baju", "Outfit") + " ${state.pedModelIndex + 1}/${state.pedModelCount}")
                         }
-                    } else if (state.fileKind == ModelFileKind.YFT && state.paintCombos.isNotEmpty()) {
+                    }
+                    if (state.isPed && state.pedTextureCount > 1) {
+                        FilledTonalButton(
+                            onClick = {
+                                val next = (state.pedTextureIndex + 1) % state.pedTextureCount
+                                controller.modelViewer = state.copy(pedTextureIndex = next)
+                                glView.setPedOutfit(state.pedModelIndex, next)
+                            },
+                            modifier = Modifier.weight(1f).testTag("ped_texture_variant_button")
+                        ) {
+                            Text(tr(en, "Tekstur", "Style") + " ${state.pedTextureIndex + 1}/${state.pedTextureCount}")
+                        }
+                    }
+                    if (state.fileKind == ModelFileKind.YFT && state.paintCombos.isNotEmpty()) {
                         FilledTonalButton(
                             onClick = {
                                 val next = (state.paintIndex + 1) % state.paintCombos.size
@@ -666,9 +805,47 @@ private fun ModelPartsDialog(
 }
 
 @Composable
+private fun ModelPhotoPreviewDialog(
+    bitmap: Bitmap, en: Boolean, onSave: () -> Unit, onClose: () -> Unit
+) {
+    DisposableEffect(bitmap) {
+        onDispose { if (!bitmap.isRecycled) bitmap.recycle() }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(tr(en, "Foto preview", "Preview photo")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${bitmap.width} × ${bitmap.height} PNG",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = tr(en, "Hasil foto model 3D", "3D model photo preview"),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    contentScale = ContentScale.Fit
+                )
+                Text(tr(en, "Hanya area viewport 3D yang disimpan; kontrol aplikasi tidak ikut.",
+                    "Only the 3D viewport is saved; app controls are excluded."),
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onSave, modifier = Modifier.testTag("save_model_photo_button")) {
+                Text(tr(en, "Simpan PNG", "Save PNG"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onClose) { Text(tr(en, "Tutup", "Close")) }
+        }
+    )
+}
+
+@Composable
 private fun ModelViewDialog(
-    state: ModelViewerState, en: Boolean, options: ModelInspection,
-    onChange: (ModelInspection) -> Unit, onCamera: (PreviewCameraPreset) -> Unit, onClose: () -> Unit
+    state: ModelViewerState, en: Boolean, options: ModelInspection, autoRotate: Boolean,
+    onChange: (ModelInspection) -> Unit, onAutoRotate: (Boolean) -> Unit,
+    onCamera: (PreviewCameraPreset) -> Unit, onClose: () -> Unit
 ) {
     val canWire = ModelInspectionRules.canWireframe(state.model, state.pedModelIndex, options)
     fun cameraName(p: PreviewCameraPreset) = when (p) {
@@ -709,6 +886,17 @@ private fun ModelViewDialog(
                     "Model exceeds the wireframe limit. Isolate one part first."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(tr(en, "Rotasi otomatis", "Auto rotate"), fontWeight = FontWeight.Medium)
+                        Text(tr(en, "Aktif hanya selama preview dibuka.", "Runs only while the preview is open."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = autoRotate, onCheckedChange = onAutoRotate,
+                        modifier = Modifier.testTag("model_auto_rotate_switch"))
+                }
+                HorizontalDivider()
                 Text(tr(en, "Kamera", "Camera"), fontWeight = FontWeight.Medium)
                 for (row in PreviewCameraPreset.values().toList().chunked(2)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -733,6 +921,7 @@ private fun ModelViewDialog(
                 }
                 TextButton(onClick = {
                     onChange(ModelInspection())
+                    onAutoRotate(false)
                     onCamera(PreviewCameraPreset.DEFAULT)
                     onClose()
                 }, modifier = Modifier.fillMaxWidth()) {

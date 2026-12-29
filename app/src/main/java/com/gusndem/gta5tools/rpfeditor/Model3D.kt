@@ -1790,6 +1790,9 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
     // diurai, supaya tekstur dua model tidak menumpuk
     // di heap dan menyebabkan OOM (Misaki v0.9.1).
     fun clearModel() {
+        renderMode = RENDERMODE_WHEN_DIRTY
+        renderer.autoRotate = false
+        renderer.lastAutoRotateNanos = 0L
         model = null
         renderer.model = null
         queueEvent { renderer.release() }
@@ -1797,6 +1800,9 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
     }
 
     fun showModel(m: VehicleModel) {
+        renderMode = RENDERMODE_WHEN_DIRTY
+        renderer.autoRotate = false
+        renderer.lastAutoRotateNanos = 0L
         model = m
         renderer.model = m
         renderer.paintOverride = null
@@ -1815,7 +1821,16 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
     }
 
     fun setCameraPreset(preset: PreviewCameraPreset) {
+        renderer.lastAutoRotateNanos = 0L
         renderer.camera = preset.pose()
+        requestRender()
+    }
+
+    /** Continuous GL frames are enabled only while the user opts into auto rotation. */
+    fun setAutoRotate(enabled: Boolean) {
+        renderer.lastAutoRotateNanos = 0L
+        renderer.autoRotate = enabled
+        renderMode = if (enabled) RENDERMODE_CONTINUOUSLY else RENDERMODE_WHEN_DIRTY
         requestRender()
     }
 
@@ -1888,6 +1903,8 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
 
     private class ModelRenderer : Renderer {
         @Volatile var model: VehicleModel? = null
+        @Volatile var autoRotate: Boolean = false
+        @Volatile var lastAutoRotateNanos: Long = 0L
         @Volatile var paintOverride: IntArray? = null
         @Volatile var liveryOverride: String? = null
         @Volatile var pedModelIndex: Int = 0
@@ -2120,6 +2137,16 @@ internal class ModelGlView(context: Context) : GLSurfaceView(context) {
         }
 
         override fun onDrawFrame(gl: GL10?) {
+            val nowNanos = System.nanoTime()
+            if (autoRotate) {
+                val previous = lastAutoRotateNanos
+                if (previous > 0L) {
+                    camera = PreviewAutoRotation.advance(camera, nowNanos - previous)
+                }
+                lastAutoRotateNanos = nowNanos
+            } else {
+                lastAutoRotateNanos = 0L
+            }
             val options = inspection
             val bg = options.background
             GLES20.glClearColor(bg.red, bg.green, bg.blue, 1f)

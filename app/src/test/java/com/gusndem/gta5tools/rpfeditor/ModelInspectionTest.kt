@@ -57,4 +57,25 @@ class ModelInspectionTest {
         assertTrue(PreviewBackground.WHITE.light)
         assertFalse(PreviewBackground.DEFAULT.light)
     }
+
+    @Test fun autoRotationUsesBoundedFrameTimeAndPreservesOtherCameraAxes() {
+        val start = PreviewCamera(yaw = 10f, pitch = 25f, zoom = 1.4f)
+        val moved = PreviewAutoRotation.advance(start, 50_000_000L)
+        assertEquals(10.9f, moved.yaw, 0.0001f)
+        assertEquals(start.pitch, moved.pitch, 0f)
+        assertEquals(start.zoom, moved.zoom, 0f)
+
+        val stalled = PreviewAutoRotation.advance(start, 2_000_000_000L)
+        assertEquals(11.8f, stalled.yaw, 0.0001f)
+    }
+
+    @Test fun autoRotationWrapsYawAndIgnoresNegativeFrameTime() {
+        val wrapped = PreviewAutoRotation.advance(
+            PreviewCamera(yaw = 179f), 100_000_000L
+        )
+        assertEquals(-179.2f, wrapped.yaw, 0.0001f)
+        assertEquals(179f, PreviewAutoRotation.advance(
+            PreviewCamera(yaw = 179f), -10L
+        ).yaw, 0f)
+    }
 }

@@ -90,6 +90,17 @@ Branch: `development/3d-studio`, based on released v1.1.0. Version/signing remai
 - On an eligible resource, update width, height, stride, and mip count in the texture metadata; write the new payload at the existing graphics offset and zero-fill the remaining proven padding. System/graphics segment sizes, RSC7 flags, all other pointers, and the RPF writer remain unchanged. M5.5 direct archive save continues to use the persistent original-root backup and restore point.
 - If any pointer, geometry range, inventory, padding, stride, or capacity or page-boundary check fails, reject a changed layout before opening the output picker; exact-layout DDS replacement remains available where previously supported.
 - CI covers changed metadata, exact segment lengths, pointer whitelist, geometry-before/after ordering, zero-tail requirement, stride recalculation, capacity rejection, and byte-for-byte preservation of the prefix and source arrays. Device gate: resize a compatible terminal embedded texture both down and up within validated capacity; reopen/export and compare dimensions/mips; verify in-game and unchanged geometry/other textures. Also test oversized DDS, nonzero tail, unknown graphics pointer, YFT with graphics geometry pointers, same-layout fallback, nested RPF save, restart-persistent backup, and restore.
+- Device gate passed: maintainer reports resize up/down, metadata and mipmap updates, reopen/export, in-game rendering, nested RPF save, backup and restore all normal.
+
+## M6.1 — preview customization and final regression
+
+- M5.6 device gate passed; no resize or in-game regression reported.
+- Complete the ped outfit controls: keep drawable/outfit selection and expose the already-parsed per-component texture-style variants separately. Hide each control when only one option exists. Existing YFT vehicle color and livery cycling remain unchanged.
+- Add opt-in automatic orbit at a conservative 18 degrees/second. Use elapsed frame time with a 100 ms maximum step to avoid jumps after a stalled frame. Continuous GL rendering is enabled only while the toggle is on; opening another model or leaving the viewer disables it. Manual drag and pinch remain available.
+- Add a viewport-only photo capture using Android PixelCopy and SAF CreateDocument. Show a confirmation preview before saving PNG; exclude app controls, keep the model/archive read-only, cap capture at 16,777,216 pixels, and handle unavailable surfaces, cancellation, memory pressure and write failures. No broad storage permission.
+- Preserve camera presets, background choices, part highlight/isolation, wireframe, model info, embedded texture preview/export, YTD companion editing, and verified RPF backup/restore. No parser, RSC7, renderer material, archive writer, OIV, or audio engine changes in this milestone.
+- Unit coverage: auto-rotation speed, bounded frame delta, yaw wrapping and unchanged pitch/zoom. Device gate: ped with multiple outfit and texture variants; ped with texture variants but one outfit; vehicle paint/livery regression; auto-rotate on/off, manual drag and pinch while rotating, camera/background reset, capture preview/save/cancel, PNG dimensions and content, app background/foreground, repeated model open/close. Confirm no source model/RPF changes.
+- Final regression covers M1–M5.6, loose and RPF models, nested archives, M4 companion YTD flow, embedded texture preview/export/replacement/resize, backup/restore, OIV and existing RPF/YTD workflows. Version bump to 1.2.0 and release happen only after device gate and maintainer approval.
 
 ## Test gates
 - CI: JVM tests include input selection, extension/version validation, bounded reads, declared size checks, and a synthetic triangle YDR parse (including invalid index and wrong type). Instrumentation APK compilation is not runtime testing.
@@ -102,4 +113,4 @@ Branch: `development/3d-studio`, based on released v1.1.0. Version/signing remai
 3. M3 — part selection, wireframe, camera/background (user reports all features working normally).
 4. M4 — safe integration with existing YTD editor and preview refresh (device tests passed).
 5. M5 — embedded texture editing in stages: M5.1 inventory for YFT/YDR/YDD; M5.2 preview/export; M5.3 same-layout YFT replace; M5.4 YDR/YDD replace; M5.5 nested RPF save/backup/restore; M5.6 conservative in-place resolution/mipmap changes for fully validated terminal graphics allocations.
-6. M6 — preview customization and final regression, version bump and release after approval.
+6. M6 — ped outfit/texture controls, opt-in auto rotation, viewport PNG capture, and full regression; version bump to 1.2.0 and release only after device gate and approval.
