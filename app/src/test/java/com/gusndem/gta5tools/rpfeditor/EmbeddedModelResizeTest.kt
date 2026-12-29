@@ -9,7 +9,7 @@ class EmbeddedModelResizeTest {
     private val format = TexFormat.DXT5
 
     private fun resource(version: Int = 165) = Rsc7.Parts(
-        version, 1 shl 24, 1 shl 26, ByteArray(4096), ByteArray(1024)
+        version, 1 shl 17, 1 shl 17, ByteArray(8192), ByteArray(8192)
     )
 
     private fun ptr(w: BinWriter, at: Int, target: Int) =
@@ -78,6 +78,14 @@ class EmbeddedModelResizeTest {
         val size = format.chainSize(width, height, levels).toInt()
         val raw = ByteArray(size) { (it * 13).toByte() }
         return Dds.write(YtdTexture("resize_test", width, height, 1, format, levels, raw, ByteArray(0)))
+    }
+
+    @Test fun resizeCapacityStopsAtRsc7PageBoundary() {
+        val flags = 2 shl 17 // two 8 KiB pages, emitted largest-page first
+        assertEquals(16_384L, Rsc7.sizeFromFlags(flags))
+        assertEquals(8_192 - 128, Rsc7.pageCapacityAt(flags, 128))
+        assertEquals(8_192, Rsc7.pageCapacityAt(flags, 8_192))
+        assertNull(Rsc7.pageCapacityAt(flags, 16_384))
     }
 
     @Test fun ydrResizeUpdatesOnlyTextureMetadataAndProvenPadding() {
@@ -170,7 +178,7 @@ class EmbeddedModelResizeTest {
         val safe = EmbeddedTextureInspector.scan(ydrFixture(), listOf(0), true, ModelFileKind.YDR)
             .modelPatch(0, ModelFileKind.YDR)!!
         try {
-            safe.readDdsForReplacement(ByteArrayInputStream(dds(64, 64, 7)))
+            safe.readDdsForReplacement(ByteArrayInputStream(dds(128, 128, 8)))
             fail("Payload beyond the existing graphics capacity must be rejected.")
         } catch (_: IllegalArgumentException) { }
     }

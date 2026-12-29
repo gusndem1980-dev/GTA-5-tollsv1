@@ -110,7 +110,9 @@ internal data class EmbeddedTextureScan(
             seen.add(pointer.systemOffset)
         }
         if (targetSlot !in seen || expected.keys.any { it !in seen }) return null
-        return graphics.size - start.toInt()
+        val pageCapacity = Rsc7.pageCapacityAt(parts.graphicsFlags, start.toInt()) ?: return null
+        if (chosen.bytes.size > pageCapacity) return null
+        return minOf(graphics.size - start.toInt(), pageCapacity)
     }
 
     // Preserve the existing YFT test/API contract.

@@ -153,6 +153,37 @@ internal object Rsc7 {
             ((flags ushr 7) and 0xF) + ((flags ushr 5) and 0x3) +
             ((flags ushr 4) and 1)
 
+    /** Remaining bytes in the existing RSC7 page containing [offset]. */
+    fun pageCapacityAt(flags: Int, offset: Int): Int? {
+        if (offset < 0) return null
+        val base = 0x200L shl (flags and 0xF)
+        val multipliers = intArrayOf(256, 128, 64, 32, 16, 8, 4, 2, 1)
+        val counts = intArrayOf(
+            (flags ushr 4) and 1,
+            (flags ushr 5) and 0x3,
+            (flags ushr 7) and 0xF,
+            (flags ushr 11) and 0x3F,
+            (flags ushr 17) and 0x7F,
+            (flags ushr 24) and 1,
+            (flags ushr 25) and 1,
+            (flags ushr 26) and 1,
+            (flags ushr 27) and 1
+        )
+        var pageStart = 0L
+        for (i in multipliers.indices) {
+            val pageSize = base * multipliers[i]
+            repeat(counts[i]) {
+                val pageEnd = pageStart + pageSize
+                if (offset.toLong() >= pageStart && offset.toLong() < pageEnd) {
+                    val remaining = pageEnd - offset
+                    return remaining.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt()
+                }
+                pageStart = pageEnd
+            }
+        }
+        return null
+    }
+
     fun parse(bytes: ByteArray): Parts {
         require(bytes.size >= 16) { "File resource terlalu kecil." }
         val r = BinReader(bytes)
