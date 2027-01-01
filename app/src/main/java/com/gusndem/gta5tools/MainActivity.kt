@@ -80,7 +80,6 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.R
 import com.gusndem.gta5tools.radio.RadioActivity
 import com.gusndem.gta5tools.oiv.OivActivity
 import com.gusndem.gta5tools.ui.theme.RpfEditorTheme

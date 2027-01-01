@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "com.gusndem.gta5tools"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
