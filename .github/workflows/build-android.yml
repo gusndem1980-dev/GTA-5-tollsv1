@@ -124,39 +124,51 @@ jobs:
           if-no-files-found: error
 
       - name: Build signed release APK
-        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+          set -euo pipefail
+          APKSIGNER="$ANDROID_HOME/build-tools/37.0.0/apksigner"
+          OUTPUT="release-output/GTA5Tools-v$VERSION_NAME.apk"
+          mkdir -p release-output
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            export KEYSTORE_PATH="$RUNNER_TEMP/gta5tools-release.jks"
+            trap 'rm -f "$KEYSTORE_PATH"' EXIT
+            umask 077
+            printf "%s" "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            SIGNING_LABEL="release key"
+          else
             if [[ "$GITHUB_REF" == refs/tags/* ]]; then
               echo "::error::Release signing secrets are required for publication."
               exit 1
             fi
-            echo "::notice::Release signing secrets are not configured; skipping release build."
-            exit 0
+            echo "::notice::Release signing secrets are not configured; signing the release APK with the debug keystore."
+            export KEYSTORE_PATH="$GITHUB_WORKSPACE/debug.keystore"
+            export STORE_PASSWORD="android"
+            export KEY_ALIAS="androiddebugkey"
+            export KEY_PASSWORD="android"
+            OUTPUT="release-output/GTA5Tools-v$VERSION_NAME-debug-signed.apk"
+            SIGNING_LABEL="debug key (not for publishing)"
           fi
-          export KEYSTORE_PATH="$RUNNER_TEMP/gta5tools-release.jks"
-          trap 'rm -f "$KEYSTORE_PATH"' EXIT
-          umask 077
-          printf "%s" "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+
           bash gradlew assembleRelease --stacktrace
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
-          mkdir -p release-output
-          cp app/build/outputs/apk/release/app-release.apk release-output/GTA5Tools-v${{ steps.version.outputs.name }}.apk
-          (cd release-output && sha256sum GTA5Tools-v${{ steps.version.outputs.name }}.apk > GTA5Tools-v${{ steps.version.outputs.name }}.apk.sha256)
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          echo "Signed with: $SIGNING_LABEL"
+          cp app/build/outputs/apk/release/app-release.apk "$OUTPUT"
+          (cd release-output && sha256sum "$(basename "$OUTPUT")" > "$(basename "$OUTPUT").sha256")
           ls -lh release-output/
 
       - name: Upload signed release APK
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: GTA5Tools-v${{ steps.version.outputs.name }}-release
           path: release-output/*
-          if-no-files-found: ignore
+          if-no-files-found: error
 
 
   publish:
