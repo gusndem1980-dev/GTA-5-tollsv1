@@ -9,7 +9,7 @@ This report covers the Install/Manager UI and guide, install/restore/export,
 oldest-permanent/newer-restore sequence, persisted game root/history, and existing
 RPF/YTD/audio-tool regression. Individual edge-case test executions and binary
 hash comparisons were not separately reported. Android instrumentation tests
-were compiled in CI, not executed on an emulator/device by CI.
+are compiled and executed on an API 34 emulator in CI.
 
 ## Changes in RC1
 
@@ -25,8 +25,9 @@ were compiled in CI, not executed on an emulator/device by CI.
   ZIPs and retain a separately copied complete original RPF before clearing
   app data, uninstalling, or migrating. No change to permissions, signing,
   fast engine, restore logic, or other tools' backup preferences.
-- CI must run JVM tests, compile Android instrumentation APK, build debug and
-  verify signed release APK. Instrumentation compilation is not execution.
+- CI must run JVM tests, compile and run Android instrumentation tests on an
+  emulator, build debug and verify signed release APK. Emulator execution does
+  not replace device testing.
 
 ## Existing device evidence (user-reported)
 

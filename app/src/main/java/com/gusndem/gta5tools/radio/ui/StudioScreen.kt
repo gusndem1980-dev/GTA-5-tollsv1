@@ -78,7 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
+import com.gusndem.gta5tools.R
 import com.gusndem.gta5tools.radio.core.AppStrings
 import com.gusndem.gta5tools.radio.core.SongInput
 import com.gusndem.gta5tools.radio.core.StationData

@@ -4,6 +4,8 @@
         <exclude domain="file" path="oiv-stack" />
         <exclude domain="file" path="oiv-backup" />
         <exclude domain="sharedpref" path="oiv_game_directory.xml" />
+        <!-- User-imported decryption key: never include in cloud backup or device transfer. -->
+        <exclude domain="file" path="rpf-aes-key.bin" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="oiv-stack" />
