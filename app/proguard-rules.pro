@@ -22,6 +22,12 @@
 
 # Preserve useful release crash diagnostics.
 -keepattributes SourceFile,LineNumberTable
-# Preserve application classes and members during the first optimized release.
-# Library shrinking and resource shrinking remain enabled.
--keep class com.gusndem.gta5tools.** { *; }
+
+# Do not keep all application classes. Activities are kept by the manifest rules.
+# The app does not use reflection, serialization or JNI, so R8 may obfuscate
+# application code. Library shrinking and resource shrinking remain enabled.
+# Keep enum helpers only if reflection-based lookup is added later.
+#-keepclassmembers enum com.gusndem.gta5tools.** {
+#  public static **[] values();
+#  public static ** valueOf(java.lang.String);
+#}

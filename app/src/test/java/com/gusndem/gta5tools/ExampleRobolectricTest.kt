@@ -1,7 +1,5 @@
 package com.gusndem.gta5tools
 
-import com.example.R
-
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertTrue
